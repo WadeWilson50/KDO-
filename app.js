@@ -1161,21 +1161,48 @@ function openGiftFormModal(wl, existingItem = null) {
       }
 
       // 2. Récupération de la vraie photo (et du vrai titre) via Microlink
+      let foundImage = false;
       try {
         const res = await fetch(`https://api.microlink.io/?url=${encodeURIComponent(cleanUrl)}`);
-        if (!res.ok) return;
-        const json = await res.json();
-        const data = json?.data;
-        if (!data) return;
-
-        if (imageInput && !imageInput.value.trim() && data.image?.url) {
-          imageInput.value = data.image.url;
-        }
-        if (data.title && (!titleInput.value.trim() || titleInput.value === titleFromUrl(cleanUrl))) {
-          titleInput.value = data.title.slice(0, 120);
+        if (res.ok) {
+          const json = await res.json();
+          const data = json?.data;
+          if (data) {
+            if (imageInput && !imageInput.value.trim() && data.image?.url) {
+              imageInput.value = data.image.url;
+              foundImage = true;
+            }
+            if (data.title && (!titleInput.value.trim() || titleInput.value === titleFromUrl(cleanUrl))) {
+              titleInput.value = data.title.slice(0, 120);
+            }
+          }
         }
       } catch (err) {
-        console.warn("Récupération de l'aperçu impossible :", err);
+        console.warn("Récupération via Microlink impossible :", err);
+      }
+
+      // 3. Solution de secours (AllOrigins) pour lire directement les balises og:image / og:title
+      if (!foundImage && imageInput && !imageInput.value.trim()) {
+        try {
+          const proxyRes = await fetch(`https://api.allorigins.win/get?url=${encodeURIComponent(cleanUrl)}`);
+          if (proxyRes.ok) {
+            const proxyJson = await proxyRes.json();
+            const html = proxyJson?.contents || "";
+            if (html) {
+              const docParser = new DOMParser().parseFromString(html, "text/html");
+              const ogImg = docParser.querySelector('meta[property="og:image"], meta[name="twitter:image"]')?.getAttribute("content");
+              const ogTitle = docParser.querySelector('meta[property="og:title"], meta[name="twitter:title"]')?.getAttribute("content") || docParser.title;
+              if (ogImg && /^https?:\/\//i.test(ogImg)) {
+                imageInput.value = ogImg;
+              }
+              if (ogTitle && (!titleInput.value.trim() || titleInput.value === titleFromUrl(cleanUrl))) {
+                titleInput.value = ogTitle.trim().slice(0, 120);
+              }
+            }
+          }
+        } catch (err) {
+          console.warn("Récupération via AllOrigins impossible :", err);
+        }
       }
     };
     urlInput.addEventListener("change", handleUrlAutoFill);
