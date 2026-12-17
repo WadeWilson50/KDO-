@@ -1117,6 +1117,27 @@ function openGiftFormModal(wl, existingItem = null) {
       onClick: async (el, btn) => {
         const priceStr = el.querySelector("#gfPrice").value.trim().replace(",", ".");
         const parsedPrice = priceStr ? parseFloat(priceStr) : null;
+        btn.disabled = true;
+        try {
+          await saveGiftAction(wl, existingItem, {
+            title: el.querySelector("#gfTitle").value,
+            price: parsedPrice,
+            priority: el.querySelector("#gfPriority").value,
+            productUrl: safeHttpUrl(el.querySelector("#gfUrl").value),
+            imageUrl: safeHttpUrl(el.querySelector("#gfImage").value),
+            size: el.querySelector("#gfSize").value.trim(),
+            color: el.querySelector("#gfColor").value.trim(),
+            description: el.querySelector("#gfDesc").value.trim()
+          });
+          closeModal();
+        } catch (err) {
+          showToast(err?.message || "Erreur lors de l'enregistrement.");
+          btn.disabled = false;
+        }
+      }
+    }
+  ]);
+
   // Auto-détection du lien et pré-remplissage du nom + photo du cadeau
   const body = document.getElementById("modalBody");
   const urlInput = body.querySelector("#gfUrl");
