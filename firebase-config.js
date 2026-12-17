@@ -5,7 +5,7 @@
 //    Firebase Console -> Authentication -> Settings -> Authorized domains.
 
 window.KDO_FIREBASE_CONFIG = {
-  apiKey: "AIzaSyBt4Z76SoKkJJr6Hr4eK9ULeOcrgPc1lvk",
+  apiKey: "AIzaSyBt4Z76SoKkJJr6Hr4eK9ULeOcrgPc1lvk"
   authDomain: "gen-lang-client-0961371989.firebaseapp.com",
   projectId: "gen-lang-client-0961371989",
   storageBucket: "gen-lang-client-0961371989.firebasestorage.app",
