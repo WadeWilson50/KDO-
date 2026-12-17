@@ -363,17 +363,17 @@ async function boot() {
     const urlCode = new URLSearchParams(location.search).get("code");
     if (urlCode) {
       history.replaceState({}, "", location.pathname);
-      openJoinByCodeModal(urlCode);
-    }
-
-    // Check Bookmarklet parameters (?addUrl=...&addTitle=...&addImg=...)
+    // Check Bookmarklet parameters (?addUrl=...&addTitle=...&addImg=...&addPrice=...)
     const params = new URLSearchParams(location.search);
     const addUrl = params.get("addUrl");
     if (addUrl) {
+      const rawPrice = (params.get("addPrice") || "").replace(",", ".");
+      const parsedPrice = parseFloat(rawPrice);
       state.pendingBookmarkletItem = {
         title: params.get("addTitle") || "",
         productUrl: addUrl,
         imageUrl: params.get("addImg") || "",
+        price: !isNaN(parsedPrice) && parsedPrice > 0 ? parsedPrice : undefined,
         priority: "STAR_3"
       };
       history.replaceState({}, "", location.pathname);
@@ -1092,7 +1092,22 @@ function openJoinByCodeModal(prefill = "") {
 function openGiftFormModal(wl, existingItem = null, prefill = null) {
   const source = existingItem || prefill || {};
   const currentStars = source.priority ? (PRIORITY_MAP[source.priority]?.stars || 3) : 3;
+  const showListPicker = !existingItem && state.myWishlists.length > 1;
+  const listPickerHtml = showListPicker ? `
+    <div class="field">
+      <label for="gfWishlist">Ajouter dans la liste *</label>
+      <select id="gfWishlist" class="select">
+        ${state.myWishlists.map(w => `
+          <option value="${escapeHtml(w.id)}" ${w.id === wl.id ? "selected" : ""}>
+            ${getOccasionType(w) === "ANNIVERSAIRE" ? "🎂" : "🎄"} ${escapeHtml(w.title)}
+          </option>
+        `).join("")}
+      </select>
+    </div>
+  ` : "";
+
   openModal(existingItem ? "Modifier le cadeau" : "Ajouter un cadeau", `
+    ${listPickerHtml}
     <div class="field">
       <label for="gfTitle">Nom du cadeau *</label>
       <input id="gfTitle" class="input" maxlength="120" value="${escapeHtml(source.title || "")}" placeholder="Ex: Casque audio, Livre..." />
@@ -1143,9 +1158,11 @@ function openGiftFormModal(wl, existingItem = null, prefill = null) {
       onClick: async (el, btn) => {
         const priceStr = el.querySelector("#gfPrice").value.trim().replace(",", ".");
         const parsedPrice = priceStr ? parseFloat(priceStr) : null;
+        const selectedWlId = el.querySelector("#gfWishlist")?.value;
+        const targetWl = (selectedWlId && state.myWishlists.find(w => w.id === selectedWlId)) || wl;
         btn.disabled = true;
         try {
-          await saveGiftAction(wl, existingItem, {
+          await saveGiftAction(targetWl, existingItem, {
             title: el.querySelector("#gfTitle").value,
             price: parsedPrice,
             priority: el.querySelector("#gfPriority").value,
@@ -1155,6 +1172,11 @@ function openGiftFormModal(wl, existingItem = null, prefill = null) {
             color: el.querySelector("#gfColor").value.trim(),
             description: el.querySelector("#gfDesc").value.trim()
           });
+          if (!existingItem && targetWl.id !== state.selectedMyWishlistId) {
+            state.selectedMyWishlistId = targetWl.id;
+            subscribeMyItems();
+            renderActiveTab();
+          }
           closeModal();
         } catch (err) {
           showToast(err?.message || "Erreur lors de l'enregistrement.");
