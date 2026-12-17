@@ -4,6 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>KDO+ — Listes de cadeaux en famille</title>
+
+  <!-- Configuration PWA (Web App installable) -->
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="theme-color" content="#d93855" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="KDO+" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -42,7 +52,7 @@
       <p style="margin:0;color:var(--text-muted);line-height:1.5;">
         Pour connecter cette page GitHub Pages au même Cloud Firestore que votre application Android, collez votre objet
         <code>firebaseConfig</code> (obtenu dans <strong>Firebase Console → Paramètres du projet → Ajouter une application Web</strong>)
-        ou renseignez <code>apiKey</code> et <code>appId</code> dans <code>docs/firebase-config.js</code>.
+        ou renseignez <code>apiKey</code> et <code>appId</code> dans <code>firebase-config.js</code>.
       </p>
       <div class="field">
         <label for="configPasteInput">Coller le code firebaseConfig (ou apiKey + appId)</label>
@@ -109,5 +119,15 @@
 
   <script src="./firebase-config.js"></script>
   <script type="module" src="./app.js"></script>
+
+  <!-- Enregistrement du Service Worker pour le mode Web App -->
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js')
+          .catch((err) => console.warn('Erreur Service Worker :', err));
+      });
+    }
+  </script>
 </body>
 </html>
