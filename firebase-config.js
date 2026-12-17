@@ -5,11 +5,11 @@
 //    Firebase Console -> Authentication -> Settings -> Authorized domains.
 
 window.KDO_FIREBASE_CONFIG = {
-  apiKey: "", // <- Collez ici votre apiKey Web Firebase (ex: "AIzaSy...")
+  apiKey: "AIzaSyBt4Z76SoKkJJr6Hr4eK9ULeOcrgPc1lvk"
   authDomain: "gen-lang-client-0961371989.firebaseapp.com",
   projectId: "gen-lang-client-0961371989",
   storageBucket: "gen-lang-client-0961371989.firebasestorage.app",
   messagingSenderId: "851552396830",
-  appId: "", // <- Collez ici votre appId Web Firebase (ex: "1:851552396830:web:...")
+  appId: "1:851552396830:web:d0f030aea6a58e4ff1b00f"
   databaseId: "ai-studio-android-mahotte-b9548bbe-a72e-4a93-ae29-e619aa5793ea"
 };
