@@ -904,6 +904,191 @@ async function cancelReservationAction(wl, item) {
     wishlistTitle: (wl.title || "Liste").slice(0, 100),
     year: wl.year || 2026,
     ownerId: wl.ownerId,
+    ownerName: (wl.ownerName || "Proche").slice(0, 80),
+    itemId: item.id,
+    itemTitle: (item.title || "Cadeau").slice(0, 120),
+    actorUid: uid,
+    actorName,
+    action: "UNRESERVED",
+    memberUids: safeMembers,
+    readByUids: [uid],
+    createdAt: serverTimestamp()
+  });
+  await batch.commit();
+  showToast("Réservation annulée.");
+}
+
+async function markAllNotificationsReadAction() {
+  const uid = state.user.uid;
+  const unread = state.notifications.filter(n => n.actorUid !== uid && !(n.readByUids || []).includes(uid));
+  for (const n of unread) {
+    await updateDoc(doc(state.db, "notifications", n.id), { readByUids: arrayUnion(uid) });
+  }
+}
+
+// --- Modals ---
+function openCreateWishlistModal() {
+  const bodyHtml = `
+    <div class="field">
+      <label>Type de liste</label>
+      <div class="chip-row" id="createTypeChips">
+        <button type="button" class="chip active-noel" data-type="NOEL">🎄 Noël</button>
+        <button type="button" class="chip" data-type="ANNIVERSAIRE">🎂 Anniversaire</button>
+      </div>
+    </div>
+    <div class="field">
+      <label>Année</label>
+      <div class="chip-row" id="createYearChips">
+        ${[2025, 2026, 2027, 2028].map(y => `<button type="button" class="chip ${y === 2026 ? "active-all" : ""}" data-year="${y}">${y}</button>`).join("")}
+      </div>
+    </div>
+    <div id="createBdayDateRow" class="row-wrap hidden">
+      <div class="field" style="flex:1;">
+        <label for="cwDay">Jour (1-31)</label>
+        <input id="cwDay" class="input" type="number" min="1" max="31" placeholder="14" />
+      </div>
+      <div class="field" style="flex:1;">
+        <label for="cwMonth">Mois (1-12)</label>
+        <input id="cwMonth" class="input" type="number" min="1" max="12" placeholder="06" />
+      </div>
+    </div>
+    <div class="field">
+      <label for="cwTitle">Nom de la liste</label>
+      <input id="cwTitle" class="input" maxlength="100" value="Noël 2026" />
+    </div>
+    <div class="field">
+      <label>Visuel de couverture</label>
+      <div class="cover-grid" id="createCoverGrid">
+        ${COVER_PRESETS.map((p, idx) => `
+          <button type="button" class="cover-option ${idx === 0 ? "selected" : ""}" data-cover="${p.key}" style="background:${p.gradient};">
+            ${escapeHtml(p.label)}
+          </button>
+        `).join("")}
+      </div>
+    </div>
+    <div class="field">
+      <label for="cwLinks">Ajout rapide par liens web (optionnel)</label>
+      <textarea id="cwLinks" class="textarea" placeholder="Collez un ou plusieurs liens produits (un par ligne)..."></textarea>
+      <small id="cwLinksCount" style="color:var(--text-muted);">Aucun lien détecté</small>
+    </div>
+  `;
+
+  let listType = "NOEL";
+  let year = 2026;
+  let coverKey = "cadeaux";
+
+  openModal("Nouvelle liste", bodyHtml, [
+    { label: "Annuler", className: "btn-outline", onClick: closeModal },
+    {
+      label: "Créer la liste",
+      className: "btn-primary",
+      onClick: async (el, btn) => {
+        const title = el.querySelector("#cwTitle").value.trim();
+        const rawLinksText = el.querySelector("#cwLinks").value;
+        const dayVal = parseInt(el.querySelector("#cwDay").value, 10);
+        const monthVal = parseInt(el.querySelector("#cwMonth").value, 10);
+        if (!title) {
+          showToast("Entrez un nom de liste.");
+          return;
+        }
+        btn.disabled = true;
+        try {
+          await createWishlistAction({
+            title,
+            year,
+            listType,
+            eventDay: isNaN(dayVal) ? null : dayVal,
+            eventMonth: isNaN(monthVal) ? null : monthVal,
+            coverKey,
+            coverUrl: null,
+            rawLinksText
+          });
+          closeModal();
+        } catch (err) {
+          showToast(err?.message || "Erreur lors de la création.");
+          btn.disabled = false;
+        }
+      }
+    }
+  ]);
+
+  const body = document.getElementById("modalBody");
+  const titleInput = body.querySelector("#cwTitle");
+  const bdayRow = body.querySelector("#createBdayDateRow");
+
+  body.querySelectorAll("#createTypeChips .chip").forEach(chip => {
+    chip.addEventListener("click", () => {
+      const oldDefault = listType === "NOEL" ? `Noël ${year}` : `Anniversaire ${year}`;
+      listType = chip.dataset.type;
+      body.querySelectorAll("#createTypeChips .chip").forEach(c => c.className = "chip");
+      chip.className = `chip ${listType === "NOEL" ? "active-noel" : "active-anniversaire"}`;
+      bdayRow.classList.toggle("hidden", listType !== "ANNIVERSAIRE");
+      if (titleInput.value === oldDefault || !titleInput.value.trim()) {
+        titleInput.value = listType === "NOEL" ? `Noël ${year}` : `Anniversaire ${year}`;
+      }
+      if (coverKey === "cadeaux" || coverKey === "anniversaire") {
+        coverKey = listType === "NOEL" ? "cadeaux" : "anniversaire";
+        body.querySelectorAll(".cover-option").forEach(o => o.classList.toggle("selected", o.dataset.cover === coverKey));
+      }
+    });
+  });
+
+  body.querySelectorAll("#createYearChips .chip").forEach(chip => {
+    chip.addEventListener("click", () => {
+      const oldDefault = listType === "NOEL" ? `Noël ${year}` : `Anniversaire ${year}`;
+      year = parseInt(chip.dataset.year, 10);
+      body.querySelectorAll("#createYearChips .chip").forEach(c => c.className = "chip");
+      chip.className = "chip active-all";
+      if (titleInput.value === oldDefault || !titleInput.value.trim()) {
+        titleInput.value = listType === "NOEL" ? `Noël ${year}` : `Anniversaire ${year}`;
+      }
+    });
+  });
+
+  body.querySelectorAll(".cover-option").forEach(opt => {
+    opt.addEventListener("click", () => {
+      coverKey = opt.dataset.cover;
+      body.querySelectorAll(".cover-option").forEach(o => o.classList.toggle("selected", o.dataset.cover === coverKey));
+    });
+  });
+
+  body.querySelector("#cwLinks").addEventListener("input", (e) => {
+    const urls = extractUrlsFromText(e.target.value, 25);
+    body.querySelector("#cwLinksCount").textContent = urls.length
+      ? `${urls.length} lien(s) détecté(s) pour création automatique`
+      : "Aucun lien détecté";
+  });
+}
+
+function openJoinByCodeModal(prefill = "") {
+  openModal("Rejoindre une liste", `
+    <p style="margin:0;color:var(--text-muted);">
+      Saisissez le code secret partagé par un proche (exemple : <strong>KDO7X9P2M</strong>).
+    </p>
+    <div class="field">
+      <label for="joinCodeInput">Code d'invitation</label>
+      <input id="joinCodeInput" class="input" maxlength="20" value="${escapeHtml(prefill)}" placeholder="KDOXXXXXX" style="text-transform:uppercase;" />
+    </div>
+  `, [
+    { label: "Annuler", className: "btn-outline", onClick: closeModal },
+    {
+      label: "Rejoindre",
+      className: "btn-primary",
+      onClick: async (el, btn) => {
+        const code = el.querySelector("#joinCodeInput").value;
+        btn.disabled = true;
+        try {
+          await joinWishlistByCodeAction(code);
+          closeModal();
+        } catch (err) {
+          showToast(err?.message || "Impossible de rejoindre cette liste.");
+          btn.disabled = false;
+        }
+      }
+    }
+  ]);
+}
+
 function openGiftFormModal(wl, existingItem = null, prefill = null) {
   const source = existingItem || prefill || {};
   const currentStars = source.priority ? (PRIORITY_MAP[source.priority]?.stars || 3) : 3;
