@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KDO+ — Listes de cadeaux en famille</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">K+</div>
+        <div>
+          <div class="brand-title">KDO+</div>
+          <div class="brand-sub">Synchronisé avec l'app Android</div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="themeToggleBtn" class="icon-btn" type="button" title="Changer de thème" aria-label="Changer de thème">
+          ☀️
+        </button>
+        <div id="userPill" class="user-pill hidden">
+          <div id="userAvatar" class="user-avatar"></div>
+          <span id="userNameLabel"></span>
+        </div>
+        <button id="signOutBtn" class="btn btn-outline hidden" type="button">
+          Déconnexion
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Écran de configuration initiale si apiKey/appId Web non encore renseigné -->
+  <main id="setupView" class="auth-wrapper hidden">
+    <div class="card stack">
+      <h2>Configuration Web Firebase (1 fois)</h2>
+      <p style="margin:0;color:var(--text-muted);line-height:1.5;">
+        Pour connecter cette page GitHub Pages au même Cloud Firestore que votre application Android, collez votre objet
+        <code>firebaseConfig</code> (obtenu dans <strong>Firebase Console → Paramètres du projet → Ajouter une application Web</strong>)
+        ou renseignez <code>apiKey</code> et <code>appId</code> dans <code>docs/firebase-config.js</code>.
+      </p>
+      <div class="field">
+        <label for="configPasteInput">Coller le code firebaseConfig (ou apiKey + appId)</label>
+        <textarea id="configPasteInput" class="textarea" placeholder='const firebaseConfig = { apiKey: "AIza...", appId: "1:851552396830:web:..." };'></textarea>
+      </div>
+      <div class="row-wrap">
+        <button id="saveLocalConfigBtn" class="btn btn-primary" type="button">Enregistrer et démarrer</button>
+      </div>
+    </div>
+  </main>
+
+  <!-- Écran de connexion Google -->
+  <main id="authView" class="auth-wrapper hidden">
+    <div class="card auth-hero stack">
+      <div class="brand-logo" style="width:64px;height:64px;font-size:24px;margin:0 auto;">K+</div>
+      <h1>KDO+ en ligne</h1>
+      <p style="margin:0;color:var(--text-muted);line-height:1.5;">
+        Connectez-vous avec le <strong>même compte Google</strong> que sur votre téléphone pour retrouver toutes vos listes
+        Noël et Anniversaire synchronisées en temps réel.
+      </p>
+      <button id="googleSignInBtn" class="btn btn-primary" type="button" style="width:100%;margin-top:8px;">
+        Continuer avec Google
+      </button>
+      <p id="authErrorMsg" class="hidden" style="color:var(--danger);font-size:0.88rem;margin:4px 0 0;"></p>
+    </div>
+  </main>
+
+  <!-- Application principale -->
+  <div id="appView" class="app-shell hidden">
+    <aside class="nav-rail" aria-label="Navigation principale">
+      <button class="nav-btn active" data-tab="home" type="button">🏠 Accueil</button>
+      <button class="nav-btn" data-tab="mylist" type="button">🎁 Ma Liste</button>
+      <button class="nav-btn" data-tab="shared" type="button">👨‍👩‍👧‍👦 Partagées</button>
+      <button class="nav-btn" data-tab="activity" type="button">
+        🔔 Activité <span id="navUnreadRail" class="badge-count hidden">0</span>
+      </button>
+    </aside>
+
+    <section id="tabContent" class="stack"></section>
+  </div>
+
+  <nav id="bottomNav" class="bottom-nav hidden" aria-label="Navigation mobile">
+    <button class="nav-btn active" data-tab="home" type="button">🏠<span>Accueil</span></button>
+    <button class="nav-btn" data-tab="mylist" type="button">🎁<span>Ma Liste</span></button>
+    <button class="nav-btn" data-tab="shared" type="button">👨‍👩‍👧‍👦<span>Partagées</span></button>
+    <button class="nav-btn" data-tab="activity" type="button">
+      🔔<span>Activité</span><span id="navUnreadBottom" class="badge-count hidden">0</span>
+    </button>
+  </nav>
+
+  <!-- Conteneur Modale générique -->
+  <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h2 id="modalTitle"></h2>
+        <button id="modalCloseBtn" class="icon-btn" type="button" aria-label="Fermer">✕</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalFooter" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="./firebase-config.js"></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1575 @@
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  signOut,
+  onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
+import {
+  getFirestore,
+  collection,
+  doc,
+  getDoc,
+  setDoc,
+  updateDoc,
+  query,
+  where,
+  onSnapshot,
+  writeBatch,
+  serverTimestamp,
+  arrayUnion,
+  arrayRemove,
+  deleteField
+} from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+
+const COVER_PRESETS = [
+  { key: "cadeaux", label: "Cadeaux & Rubans", gradient: "linear-gradient(135deg, #8e1537, #d93855)" },
+  { key: "anniversaire", label: "Anniversaire", gradient: "linear-gradient(135deg, #b45309, #f59e0b)" },
+  { key: "sapin", label: "Chalet & Sapin", gradient: "linear-gradient(135deg, #0f4c3a, #2d8a68)" },
+  { key: "etoiles", label: "Nuit Étoilée", gradient: "linear-gradient(135deg, #1e295b, #4f46e5)" },
+  { key: "carnet", label: "Carnet d'Hiver", gradient: "linear-gradient(135deg, #334155, #64748b)" },
+  { key: "ado", label: "Ado", gradient: "linear-gradient(135deg, #6d28d9, #ec4899)" },
+  { key: "geek", label: "Geek", gradient: "linear-gradient(135deg, #0f172a, #0284c7)" },
+  { key: "maman", label: "Maman", gradient: "linear-gradient(135deg, #9d174d, #fb7185)" },
+  { key: "jeune_femme", label: "Jeune femme", gradient: "linear-gradient(135deg, #7c2d12, #ea580c)" }
+];
+
+const PRIORITY_MAP = {
+  STAR_5: { stars: 5, label: "5★ Coup de cœur" },
+  COUP_DE_COEUR: { stars: 5, label: "5★ Coup de cœur" },
+  STAR_4: { stars: 4, label: "4★ Très envie" },
+  STAR_3: { stars: 3, label: "3★ J'aimerais bien" },
+  SOUHAIT: { stars: 3, label: "3★ J'aimerais bien" },
+  STAR_2: { stars: 2, label: "2★ Idée sympa" },
+  STAR_1: { stars: 1, label: "1★ Petite idée" },
+  IDEE: { stars: 1, label: "1★ Petite idée" }
+};
+
+const STORAGE_CONFIG_KEY = "kdoplus_firebase_web_config_v1";
+const STORAGE_THEME_KEY = "kdoplus_theme_v1";
+
+const state = {
+  app: null,
+  auth: null,
+  db: null,
+  user: null,
+  activeTab: "home",
+  homeFilter: "ALL", // ALL | NOEL | ANNIVERSAIRE
+  sharedFilter: "ALL",
+  selectedMyWishlistId: null,
+  selectedSharedWishlistId: null,
+  myWishlists: [],
+  sharedWishlists: [],
+  pendingInvites: [],
+  notifications: [],
+  myItems: [],
+  sharedItems: [],
+  sharedReservations: {},
+  unsubCore: [],
+  unsubMyItems: null,
+  unsubSharedDetail: []
+};
+
+// --- Helpers ---
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeHttpUrl(url) {
+  if (!url || typeof url !== "string") return "";
+  const trimmed = url.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return "";
+}
+
+function extractUrlsFromText(rawText, maxUrls = 25) {
+  if (!rawText) return [];
+  const regex = /(?:https?:\/\/|www\.)[^\s<>"'`]+/gi;
+  const seen = new Set();
+  const out = [];
+  for (const m of rawText.matchAll(regex)) {
+    let url = m[0].replace(/[.,;:!?)\]}"']+$/, "");
+    if (!url) continue;
+    if (!/^https?:\/\//i.test(url)) url = "https://" + url;
+    try {
+      const parsed = new URL(url);
+      if (!parsed.hostname.includes(".")) continue;
+      if (!seen.has(url)) {
+        seen.add(url);
+        out.push(url);
+        if (out.length >= maxUrls) break;
+      }
+    } catch {
+      // Ignore malformed URL
+    }
+  }
+  return out;
+}
+
+function titleFromUrl(url) {
+  try {
+    const u = new URL(url);
+    const ignored = new Set(["p", "dp", "gp", "product", "products", "produit", "produits", "article", "item", "shop", "fr", "en"]);
+    const segments = u.pathname.split("/").map(s => s.trim()).filter(Boolean);
+    const best = segments.filter(s => !ignored.has(s.toLowerCase())).sort((a, b) => b.length - a.length)[0];
+    if (best) {
+      const cleaned = best
+        .replace(/\.(html?|php|aspx?)$/i, "")
+        .replace(/[-_][A-Za-z]?\d{4,}$/, "")
+        .replace(/[-_]+/g, " ")
+        .trim();
+      if (cleaned.length >= 4 && !/^\d+$/.test(cleaned)) {
+        return cleaned.charAt(0).toUpperCase() + cleaned.slice(1, 120);
+      }
+    }
+    const shop = u.hostname.replace(/^www\./, "").split(".")[0];
+    return shop ? `Article ${shop.charAt(0).toUpperCase() + shop.slice(1)}` : "Idée cadeau";
+  } catch {
+    return "Idée cadeau";
+  }
+}
+
+function formatPrice(val) {
+  if (val === null || val === undefined || isNaN(Number(val))) return "";
+  return new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR" }).format(Number(val));
+}
+
+function getOccasionType(wl) {
+  return String(wl?.listType || "NOEL").toUpperCase() === "ANNIVERSAIRE" ? "ANNIVERSAIRE" : "NOEL";
+}
+
+function getOccasionLabel(wl) {
+  const t = getOccasionType(wl);
+  if (t === "NOEL") return `Noël ${wl.year || 2026}`;
+  if (wl.eventDay && wl.eventMonth) {
+    const dd = String(wl.eventDay).padStart(2, "0");
+    const mm = String(wl.eventMonth).padStart(2, "0");
+    return `Anniversaire • ${dd}/${mm}/${wl.year || 2026}`;
+  }
+  return `Anniversaire ${wl.year || 2026}`;
+}
+
+function getCoverStyle(wl) {
+  const imgUrl = safeHttpUrl(wl?.coverImageUrl);
+  if (imgUrl) {
+    return `background-image: url('${escapeHtml(imgUrl)}');`;
+  }
+  const preset = COVER_PRESETS.find(p => p.key === wl?.coverImageKey) ||
+    (getOccasionType(wl) === "ANNIVERSAIRE" ? COVER_PRESETS[1] : COVER_PRESETS[0]);
+  return `background: ${preset.gradient};`;
+}
+
+function generateShareCode() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let suffix = "";
+  for (let i = 0; i < 6; i++) {
+    suffix += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return `KDO${suffix}`;
+}
+
+function computeCleanupUnlockTriple(type, year, eventMonth, eventDay) {
+  if (type === "ANNIVERSAIRE" && eventMonth >= 1 && eventMonth <= 12 && eventDay >= 1 && eventDay <= 31) {
+    const d = new Date(Date.UTC(year, eventMonth - 1, eventDay + 3));
+    return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate() };
+  }
+  return { y: year + 1, m: 1, d: 4 };
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 3800);
+}
+
+// --- Theme ---
+function initTheme() {
+  const saved = localStorage.getItem(STORAGE_THEME_KEY);
+  const theme = saved || (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  document.documentElement.setAttribute("data-theme", theme);
+  document.getElementById("themeToggleBtn").textContent = theme === "dark" ? "☀️" : "🌙";
+}
+
+document.getElementById("themeToggleBtn").addEventListener("click", () => {
+  const current = document.documentElement.getAttribute("data-theme") || "dark";
+  const next = current === "dark" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", next);
+  localStorage.setItem(STORAGE_THEME_KEY, next);
+  document.getElementById("themeToggleBtn").textContent = next === "dark" ? "☀️" : "🌙";
+});
+
+// --- Modal engine ---
+function openModal(title, bodyHtml, footerButtons = []) {
+  document.getElementById("modalTitle").textContent = title;
+  const bodyEl = document.getElementById("modalBody");
+  bodyEl.innerHTML = bodyHtml;
+  const footerEl = document.getElementById("modalFooter");
+  footerEl.innerHTML = "";
+  footerButtons.forEach(btnCfg => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `btn ${btnCfg.className || "btn-tonal"}`;
+    btn.textContent = btnCfg.label;
+    btn.addEventListener("click", () => btnCfg.onClick(bodyEl, btn));
+    footerEl.appendChild(btn);
+  });
+  document.getElementById("modalBackdrop").classList.remove("hidden");
+}
+
+function closeModal() {
+  document.getElementById("modalBackdrop").classList.add("hidden");
+}
+
+document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
+document.getElementById("modalBackdrop").addEventListener("click", (e) => {
+  if (e.target.id === "modalBackdrop") closeModal();
+});
+
+// --- Firebase Config resolution ---
+function resolveFirebaseConfig() {
+  const base = window.KDO_FIREBASE_CONFIG || {};
+  let localOverride = {};
+  try {
+    localOverride = JSON.parse(localStorage.getItem(STORAGE_CONFIG_KEY) || "{}");
+  } catch {
+    localOverride = {};
+  }
+  const merged = { ...base, ...localOverride };
+  const ready = Boolean(merged.apiKey && merged.projectId && merged.appId);
+  return { config: merged, ready };
+}
+
+function parsePastedFirebaseConfig(raw) {
+  const extract = (key) => {
+    const m = raw.match(new RegExp(`["']?${key}["']?\\s*:\\s*["']([^"']+)["']`));
+    return m ? m[1].trim() : "";
+  };
+  const apiKey = extract("apiKey");
+  const appId = extract("appId");
+  const authDomain = extract("authDomain");
+  const projectId = extract("projectId");
+  const storageBucket = extract("storageBucket");
+  const messagingSenderId = extract("messagingSenderId");
+  if (!apiKey || !appId) return null;
+  const result = { apiKey, appId };
+  if (authDomain) result.authDomain = authDomain;
+  if (projectId) result.projectId = projectId;
+  if (storageBucket) result.storageBucket = storageBucket;
+  if (messagingSenderId) result.messagingSenderId = messagingSenderId;
+  return result;
+}
+
+// --- Boot & Auth ---
+async function boot() {
+  initTheme();
+  const { config, ready } = resolveFirebaseConfig();
+  if (!ready) {
+    document.getElementById("setupView").classList.remove("hidden");
+    document.getElementById("saveLocalConfigBtn").addEventListener("click", () => {
+      const parsed = parsePastedFirebaseConfig(document.getElementById("configPasteInput").value);
+      if (!parsed) {
+        showToast("Copiez bien l'objet firebaseConfig contenant apiKey et appId.");
+        return;
+      }
+      localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(parsed));
+      location.reload();
+    });
+    return;
+  }
+
+  state.app = initializeApp(config);
+  state.auth = getAuth(state.app);
+  state.db = config.databaseId ? getFirestore(state.app, config.databaseId) : getFirestore(state.app);
+
+  // Check redirect login result if any
+  try {
+    await getRedirectResult(state.auth);
+  } catch (err) {
+    console.warn("Redirect login error:", err);
+  }
+
+  document.getElementById("googleSignInBtn").addEventListener("click", async () => {
+    const errEl = document.getElementById("authErrorMsg");
+    errEl.classList.add("hidden");
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+    try {
+      await signInWithPopup(state.auth, provider);
+    } catch (err) {
+      if (err?.code === "auth/popup-blocked" || err?.code === "auth/operation-not-supported-in-this-environment") {
+        await signInWithRedirect(state.auth, provider);
+      } else {
+        errEl.textContent = err?.code === "auth/unauthorized-domain"
+          ? `Ce domaine (${location.hostname}) doit être ajouté dans Firebase Authentication → Settings → Authorized domains.`
+          : (err?.message || "Erreur de connexion Google.");
+        errEl.classList.remove("hidden");
+      }
+    }
+  });
+
+  document.getElementById("signOutBtn").addEventListener("click", async () => {
+    await signOut(state.auth);
+  });
+
+  document.querySelectorAll(".nav-btn[data-tab]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.activeTab = btn.dataset.tab;
+      updateNavButtons();
+      renderActiveTab();
+    });
+  });
+
+  onAuthStateChanged(state.auth, async (user) => {
+    clearAllListeners();
+    state.user = user;
+    if (!user) {
+      document.getElementById("authView").classList.remove("hidden");
+      document.getElementById("appView").classList.add("hidden");
+      document.getElementById("bottomNav").classList.add("hidden");
+      document.getElementById("userPill").classList.add("hidden");
+      document.getElementById("signOutBtn").classList.add("hidden");
+      return;
+    }
+
+    document.getElementById("authView").classList.add("hidden");
+    document.getElementById("appView").classList.remove("hidden");
+    document.getElementById("bottomNav").classList.remove("hidden");
+    document.getElementById("userPill").classList.remove("hidden");
+    document.getElementById("signOutBtn").classList.remove("hidden");
+
+    const displayName = user.displayName || user.email?.split("@")[0] || "Membre";
+    document.getElementById("userNameLabel").textContent = displayName;
+    const av = document.getElementById("userAvatar");
+    av.innerHTML = user.photoURL
+      ? `<img class="user-avatar" src="${escapeHtml(user.photoURL)}" alt="" />`
+      : escapeHtml(displayName.charAt(0).toUpperCase());
+
+    await syncUserProfile(user);
+    startCoreListeners(user);
+
+    // Check URL invite code (?code=KDO...)
+    const urlCode = new URLSearchParams(location.search).get("code");
+    if (urlCode) {
+      history.replaceState({}, "", location.pathname);
+      openJoinByCodeModal(urlCode);
+    }
+
+    renderActiveTab();
+  });
+}
+
+async function syncUserProfile(user) {
+  const ref = doc(state.db, "users", user.uid);
+  const displayName = (user.displayName || user.email?.split("@")[0] || "Membre famille").slice(0, 80);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      const payload = {
+        userId: user.uid,
+        displayName,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      };
+      if (user.photoURL) payload.photoUrl = user.photoURL.slice(0, 500);
+      await setDoc(ref, payload);
+    } else {
+      const updates = { displayName, updatedAt: serverTimestamp() };
+      if (user.photoURL) updates.photoUrl = user.photoURL.slice(0, 500);
+      await updateDoc(ref, updates);
+    }
+  } catch (err) {
+    console.warn("syncUserProfile warning:", err);
+  }
+}
+
+function clearAllListeners() {
+  state.unsubCore.forEach(fn => fn && fn());
+  state.unsubCore = [];
+  if (state.unsubMyItems) {
+    state.unsubMyItems();
+    state.unsubMyItems = null;
+  }
+  state.unsubSharedDetail.forEach(fn => fn && fn());
+  state.unsubSharedDetail = [];
+  state.myWishlists = [];
+  state.sharedWishlists = [];
+  state.pendingInvites = [];
+  state.notifications = [];
+  state.myItems = [];
+  state.sharedItems = [];
+  state.sharedReservations = {};
+}
+
+function startCoreListeners(user) {
+  const uid = user.uid;
+
+  // 1. Mes listes
+  const qMy = query(collection(state.db, "wishlists"), where("ownerId", "==", uid));
+  state.unsubCore.push(onSnapshot(qMy, (snap) => {
+    state.myWishlists = snap.docs
+      .map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (b.year || 0) - (a.year || 0) || (a.title || "").localeCompare(b.title || ""));
+    if (!state.selectedMyWishlistId || !state.myWishlists.some(w => w.id === state.selectedMyWishlistId)) {
+      state.selectedMyWishlistId = state.myWishlists[0]?.id || null;
+    }
+    subscribeMyItems();
+    renderActiveTab();
+  }, (err) => console.error("myWishlists err:", err)));
+
+  // 2. Listes partagées
+  const qShared = query(collection(state.db, "wishlists"), where("memberUids", "array-contains", uid));
+  state.unsubCore.push(onSnapshot(qShared, (snap) => {
+    state.sharedWishlists = snap.docs
+      .map(d => ({ id: d.id, ...d.data() }))
+      .filter(w => w.ownerId !== uid)
+      .sort((a, b) => (b.year || 0) - (a.year || 0) || (a.ownerName || "").localeCompare(b.ownerName || ""));
+    if (state.selectedSharedWishlistId && !state.sharedWishlists.some(w => w.id === state.selectedSharedWishlistId)) {
+      state.selectedSharedWishlistId = null;
+    }
+    subscribeSharedDetail();
+    renderActiveTab();
+  }, (err) => console.error("sharedWishlists err:", err)));
+
+  // 3. Invitations par e-mail (uniquement si emailVerified)
+  if (user.email && user.emailVerified) {
+    const cleanEmail = user.email.trim().toLowerCase();
+    const qInv = query(collection(state.db, "wishlists"), where("invitedEmails", "array-contains", cleanEmail));
+    state.unsubCore.push(onSnapshot(qInv, (snap) => {
+      state.pendingInvites = snap.docs
+        .map(d => ({ id: d.id, ...d.data() }))
+        .filter(w => w.ownerId !== uid && !(w.memberUids || []).includes(uid));
+      renderActiveTab();
+    }, (err) => console.error("pendingInvites err:", err)));
+  }
+
+  // 4. Notifications familiales (jamais pour le propriétaire)
+  const qNotif = query(collection(state.db, "notifications"), where("memberUids", "array-contains", uid));
+  state.unsubCore.push(onSnapshot(qNotif, (snap) => {
+    state.notifications = snap.docs
+      .map(d => ({ id: d.id, ...d.data() }))
+      .filter(n => n.ownerId !== uid)
+      .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+    updateUnreadBadges();
+    renderActiveTab();
+  }, (err) => console.error("notifications err:", err)));
+}
+
+function subscribeMyItems() {
+  if (state.unsubMyItems) {
+    state.unsubMyItems();
+    state.unsubMyItems = null;
+  }
+  const wlId = state.selectedMyWishlistId;
+  if (!wlId || !state.user) {
+    state.myItems = [];
+    return;
+  }
+  // IMPORTANT: L'app propriétaire ne lit JAMAIS les réservations.
+  const qItems = query(
+    collection(state.db, "wishlists", wlId, "items"),
+    where("ownerId", "==", state.user.uid)
+  );
+  state.unsubMyItems = onSnapshot(qItems, (snap) => {
+    state.myItems = snap.docs
+      .map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (PRIORITY_MAP[b.priority]?.stars || 3) - (PRIORITY_MAP[a.priority]?.stars || 3));
+    if (state.activeTab === "mylist") renderActiveTab();
+  }, (err) => console.error("myItems err:", err));
+}
+
+function subscribeSharedDetail() {
+  state.unsubSharedDetail.forEach(fn => fn && fn());
+  state.unsubSharedDetail = [];
+  const wl = state.sharedWishlists.find(w => w.id === state.selectedSharedWishlistId);
+  if (!wl || !state.user || wl.ownerId === state.user.uid) {
+    state.sharedItems = [];
+    state.sharedReservations = {};
+    return;
+  }
+  const uid = state.user.uid;
+  const qItems = query(
+    collection(state.db, "wishlists", wl.id, "items"),
+    where("memberUids", "array-contains", uid)
+  );
+  state.unsubSharedDetail.push(onSnapshot(qItems, (snap) => {
+    state.sharedItems = snap.docs
+      .map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (PRIORITY_MAP[b.priority]?.stars || 3) - (PRIORITY_MAP[a.priority]?.stars || 3));
+    if (state.activeTab === "shared") renderActiveTab();
+  }));
+
+  const qRes = query(
+    collection(state.db, "wishlists", wl.id, "reservations"),
+    where("memberUids", "array-contains", uid)
+  );
+  state.unsubSharedDetail.push(onSnapshot(qRes, (snap) => {
+    const map = {};
+    snap.docs.forEach(d => {
+      const data = { id: d.id, ...d.data() };
+      map[data.itemId] = data;
+    });
+    state.sharedReservations = map;
+    if (state.activeTab === "shared") renderActiveTab();
+  }));
+}
+
+function updateUnreadBadges() {
+  const uid = state.user?.uid;
+  const count = state.notifications.filter(n => n.actorUid !== uid && !(n.readByUids || []).includes(uid)).length;
+  ["navUnreadRail", "navUnreadBottom"].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = count > 99 ? "99+" : String(count);
+    el.classList.toggle("hidden", count === 0);
+  });
+}
+
+function updateNavButtons() {
+  document.querySelectorAll(".nav-btn[data-tab]").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.tab === state.activeTab);
+  });
+}
+
+// --- Firestore Actions ---
+async function createWishlistAction({ title, year, listType, eventMonth, eventDay, coverKey, coverUrl, rawLinksText }) {
+  const uid = state.user.uid;
+  const ownerName = (state.user.displayName || state.user.email?.split("@")[0] || "Moi").slice(0, 80);
+  const shareCode = generateShareCode();
+  const wlRef = doc(collection(state.db, "wishlists"));
+  const invRef = doc(state.db, "invites", shareCode);
+  const unlock = computeCleanupUnlockTriple(listType, year, eventMonth, eventDay);
+
+  const wlPayload = {
+    ownerId: uid,
+    ownerName,
+    title: title.trim().slice(0, 100),
+    year,
+    listType,
+    cleanupUnlockYear: unlock.y,
+    cleanupUnlockMonth: unlock.m,
+    cleanupUnlockDay: unlock.d,
+    shareCode,
+    memberUids: [],
+    memberNames: {},
+    invitedEmails: [],
+    itemIds: [],
+    coverImageKey: coverKey || (listType === "ANNIVERSAIRE" ? "anniversaire" : "cadeaux"),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  };
+  if (listType === "ANNIVERSAIRE" && eventMonth && eventDay) {
+    wlPayload.eventMonth = eventMonth;
+    wlPayload.eventDay = eventDay;
+  }
+  if (coverUrl) wlPayload.coverImageUrl = coverUrl.slice(0, 1000);
+
+  const invPayload = {
+    wishlistId: wlRef.id,
+    ownerId: uid,
+    ownerName,
+    title: wlPayload.title,
+    year,
+    createdAt: serverTimestamp()
+  };
+
+  const batch = writeBatch(state.db);
+  batch.set(wlRef, wlPayload);
+  batch.set(invRef, invPayload);
+
+  // Import en masse des liens éventuels dans le même flux
+  const urls = extractUrlsFromText(rawLinksText, 25);
+  const addedItemIds = [];
+  urls.forEach(url => {
+    const itemRef = doc(collection(state.db, "wishlists", wlRef.id, "items"));
+    addedItemIds.push(itemRef.id);
+    batch.set(itemRef, {
+      wishlistId: wlRef.id,
+      ownerId: uid,
+      memberUids: [],
+      title: titleFromUrl(url),
+      productUrl: url.slice(0, 1000),
+      priority: "STAR_3",
+      year,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+  });
+
+  if (addedItemIds.length > 0) {
+    batch.update(wlRef, { itemIds: addedItemIds, updatedAt: serverTimestamp() });
+  }
+
+  await batch.commit();
+  state.selectedMyWishlistId = wlRef.id;
+  state.activeTab = "mylist";
+  updateNavButtons();
+  showToast(
+    addedItemIds.length > 0
+      ? `Liste « ${wlPayload.title} » créée avec ${addedItemIds.length} cadeau(x) !`
+      : `Liste « ${wlPayload.title} » créée !`
+  );
+}
+
+async function joinWishlistByCodeAction(rawCode) {
+  const code = rawCode.trim().toUpperCase().replace(/\s+/g, "");
+  if (!/^[A-Z0-9_-]{6,20}$/.test(code)) {
+    throw new Error("Code d'invitation invalide (6 à 20 caractères).");
+  }
+  const uid = state.user.uid;
+  const displayName = (state.user.displayName || state.user.email?.split("@")[0] || "Proche").slice(0, 80);
+
+  const invSnap = await getDoc(doc(state.db, "invites", code));
+  if (!invSnap.exists()) {
+    throw new Error("Aucune liste trouvée pour ce code.");
+  }
+  const invite = invSnap.data();
+  if (invite.ownerId === uid) {
+    throw new Error("Vous êtes déjà le créateur de cette liste.");
+  }
+
+  const wlRef = doc(state.db, "wishlists", invite.wishlistId);
+  try {
+    await updateDoc(wlRef, {
+      memberUids: arrayUnion(uid),
+      [`memberNames.${uid}`]: displayName,
+      updatedAt: serverTimestamp()
+    });
+  } catch {
+    // Peut déjà être membre ou invité par e-mail -> la lecture suivante vérifiera l'accès
+  }
+
+  const wlSnap = await getDoc(wlRef);
+  if (!wlSnap.exists()) {
+    throw new Error("Impossible d'accéder à cette liste.");
+  }
+  const wl = { id: wlSnap.id, ...wlSnap.data() };
+  if (!(wl.memberUids || []).includes(uid)) {
+    await updateDoc(wlRef, {
+      memberUids: arrayUnion(uid),
+      [`memberNames.${uid}`]: displayName,
+      updatedAt: serverTimestamp()
+    });
+  }
+  await syncMemberOnItemsAndReservations(wl, uid);
+  state.selectedSharedWishlistId = wl.id;
+  state.activeTab = "shared";
+  updateNavButtons();
+  subscribeSharedDetail();
+  showToast(`Vous avez rejoint la liste de ${wl.ownerName} !`);
+}
+
+async function acceptEmailInviteAction(wl) {
+  const uid = state.user.uid;
+  const displayName = (state.user.displayName || state.user.email?.split("@")[0] || "Proche").slice(0, 80);
+  await updateDoc(doc(state.db, "wishlists", wl.id), {
+    memberUids: arrayUnion(uid),
+    [`memberNames.${uid}`]: displayName,
+    updatedAt: serverTimestamp()
+  });
+  await syncMemberOnItemsAndReservations(wl, uid);
+  state.selectedSharedWishlistId = wl.id;
+  state.activeTab = "shared";
+  updateNavButtons();
+  subscribeSharedDetail();
+  showToast(`Invitation acceptée : ${wl.title}`);
+}
+
+async function syncMemberOnItemsAndReservations(wl, uid) {
+  for (const itemId of (wl.itemIds || [])) {
+    try {
+      const itemRef = doc(state.db, "wishlists", wl.id, "items", itemId);
+      const itemSnap = await getDoc(itemRef);
+      if (itemSnap.exists() && !(itemSnap.data().memberUids || []).includes(uid)) {
+        await updateDoc(itemRef, { memberUids: arrayUnion(uid) });
+      }
+      const resRef = doc(state.db, "wishlists", wl.id, "reservations", itemId);
+      const resSnap = await getDoc(resRef);
+      if (resSnap.exists() && !(resSnap.data().memberUids || []).includes(uid)) {
+        await updateDoc(resRef, { memberUids: arrayUnion(uid) });
+      }
+    } catch {
+      // Ignore individual sync error
+    }
+  }
+}
+
+async function saveGiftAction(wl, existingItem, fields) {
+  const uid = state.user.uid;
+  const cleanTitle = fields.title.trim().slice(0, 120);
+  if (!cleanTitle) throw new Error("Le nom du cadeau est requis.");
+
+  const safeMembers = (wl.memberUids || []).filter(m => m !== uid).slice(0, 25);
+  const wlRef = doc(state.db, "wishlists", wl.id);
+
+  if (!existingItem) {
+    if ((wl.itemIds || []).length >= 100) throw new Error("Limite de 100 cadeaux atteinte.");
+    const itemRef = doc(collection(state.db, "wishlists", wl.id, "items"));
+    const payload = {
+      wishlistId: wl.id,
+      ownerId: uid,
+      memberUids: safeMembers,
+      title: cleanTitle,
+      priority: fields.priority || "STAR_3",
+      year: wl.year,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+    if (fields.description) payload.description = fields.description.slice(0, 500);
+    if (fields.price !== null && !isNaN(fields.price)) payload.price = fields.price;
+    if (fields.productUrl) payload.productUrl = fields.productUrl.slice(0, 1000);
+    if (fields.imageUrl) payload.imageUrl = fields.imageUrl.slice(0, 1000);
+    if (fields.size) payload.size = fields.size.slice(0, 40);
+    if (fields.color) payload.color = fields.color.slice(0, 40);
+
+    const batch = writeBatch(state.db);
+    batch.set(itemRef, payload);
+    batch.update(wlRef, { itemIds: arrayUnion(itemRef.id), updatedAt: serverTimestamp() });
+    await batch.commit();
+    showToast(`Cadeau « ${cleanTitle} » ajouté !`);
+  } else {
+    const itemRef = doc(state.db, "wishlists", wl.id, "items", existingItem.id);
+    await updateDoc(itemRef, {
+      title: cleanTitle,
+      priority: fields.priority || "STAR_3",
+      year: wl.year,
+      memberUids: safeMembers,
+      description: fields.description ? fields.description.slice(0, 500) : deleteField(),
+      price: (fields.price !== null && !isNaN(fields.price)) ? fields.price : deleteField(),
+      productUrl: fields.productUrl ? fields.productUrl.slice(0, 1000) : deleteField(),
+      imageUrl: fields.imageUrl ? fields.imageUrl.slice(0, 1000) : deleteField(),
+      size: fields.size ? fields.size.slice(0, 40) : deleteField(),
+      color: fields.color ? fields.color.slice(0, 40) : deleteField(),
+      updatedAt: serverTimestamp()
+    });
+    showToast("Cadeau mis à jour.");
+  }
+}
+
+async function deleteGiftAction(wl, item) {
+  const batch = writeBatch(state.db);
+  batch.delete(doc(state.db, "wishlists", wl.id, "items", item.id));
+  batch.update(doc(state.db, "wishlists", wl.id), {
+    itemIds: arrayRemove(item.id),
+    updatedAt: serverTimestamp()
+  });
+  await batch.commit();
+  showToast("Cadeau retiré.");
+}
+
+async function deleteWishlistAction(wl) {
+  const batch = writeBatch(state.db);
+  (wl.itemIds || []).forEach(itemId => {
+    batch.delete(doc(state.db, "wishlists", wl.id, "items", itemId));
+  });
+  if (wl.shareCode) {
+    batch.delete(doc(state.db, "invites", wl.shareCode));
+  }
+  batch.delete(doc(state.db, "wishlists", wl.id));
+  await batch.commit();
+  showToast("Liste supprimée.");
+}
+
+async function reserveGiftAction(wl, item, note) {
+  const uid = state.user.uid;
+  const actorName = (state.user.displayName || state.user.email?.split("@")[0] || "Un proche").slice(0, 80);
+  const safeMembers = [...new Set((wl.memberUids || []).filter(m => m !== wl.ownerId))].slice(0, 25);
+  const resRef = doc(state.db, "wishlists", wl.id, "reservations", item.id);
+  const existing = await getDoc(resRef);
+  if (existing.exists()) {
+    throw new Error("Ce cadeau vient déjà d'être réservé par un proche.");
+  }
+  const resPayload = {
+    itemId: item.id,
+    wishlistId: wl.id,
+    ownerId: wl.ownerId,
+    reservedByUid: uid,
+    reservedByName: actorName,
+    memberUids: safeMembers,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  };
+  if (note && note.trim()) resPayload.note = note.trim().slice(0, 300);
+
+  const notifRef = doc(collection(state.db, "notifications"));
+  const notifPayload = {
+    wishlistId: wl.id,
+    wishlistTitle: (wl.title || "Liste").slice(0, 100),
+    year: wl.year || 2026,
+    ownerId: wl.ownerId,
+    ownerName: (wl.ownerName || "Proche").slice(0, 80),
+    itemId: item.id,
+    itemTitle: (item.title || "Cadeau").slice(0, 120),
+    actorUid: uid,
+    actorName,
+    action: "RESERVED",
+    memberUids: safeMembers,
+    readByUids: [uid],
+    createdAt: serverTimestamp()
+  };
+
+  const batch = writeBatch(state.db);
+  batch.set(resRef, resPayload);
+  batch.set(notifRef, notifPayload);
+  await batch.commit();
+  showToast(`« ${item.title} » réservé en secret !`);
+}
+
+async function cancelReservationAction(wl, item) {
+  const uid = state.user.uid;
+  const actorName = (state.user.displayName || state.user.email?.split("@")[0] || "Un proche").slice(0, 80);
+  const safeMembers = [...new Set((wl.memberUids || []).filter(m => m !== wl.ownerId))].slice(0, 25);
+  const resRef = doc(state.db, "wishlists", wl.id, "reservations", item.id);
+  const notifRef = doc(collection(state.db, "notifications"));
+
+  const batch = writeBatch(state.db);
+  batch.delete(resRef);
+  batch.set(notifRef, {
+    wishlistId: wl.id,
+    wishlistTitle: (wl.title || "Liste").slice(0, 100),
+    year: wl.year || 2026,
+    ownerId: wl.ownerId,
+    ownerName: (wl.ownerName || "Proche").slice(0, 80),
+    itemId: item.id,
+    itemTitle: (item.title || "Cadeau").slice(0, 120),
+    actorUid: uid,
+    actorName,
+    action: "UNRESERVED",
+    memberUids: safeMembers,
+    readByUids: [uid],
+    createdAt: serverTimestamp()
+  });
+  await batch.commit();
+  showToast("Réservation annulée.");
+}
+
+async function markAllNotificationsReadAction() {
+  const uid = state.user.uid;
+  const unread = state.notifications.filter(n => n.actorUid !== uid && !(n.readByUids || []).includes(uid));
+  for (const n of unread) {
+    await updateDoc(doc(state.db, "notifications", n.id), { readByUids: arrayUnion(uid) });
+  }
+}
+
+// --- Modals ---
+function openCreateWishlistModal() {
+  const bodyHtml = `
+    <div class="field">
+      <label>Type de liste</label>
+      <div class="chip-row" id="createTypeChips">
+        <button type="button" class="chip active-noel" data-type="NOEL">🎄 Noël</button>
+        <button type="button" class="chip" data-type="ANNIVERSAIRE">🎂 Anniversaire</button>
+      </div>
+    </div>
+    <div class="field">
+      <label>Année</label>
+      <div class="chip-row" id="createYearChips">
+        ${[2025, 2026, 2027, 2028].map(y => `<button type="button" class="chip ${y === 2026 ? "active-all" : ""}" data-year="${y}">${y}</button>`).join("")}
+      </div>
+    </div>
+    <div id="createBdayDateRow" class="row-wrap hidden">
+      <div class="field" style="flex:1;">
+        <label for="cwDay">Jour (1-31)</label>
+        <input id="cwDay" class="input" type="number" min="1" max="31" placeholder="14" />
+      </div>
+      <div class="field" style="flex:1;">
+        <label for="cwMonth">Mois (1-12)</label>
+        <input id="cwMonth" class="input" type="number" min="1" max="12" placeholder="06" />
+      </div>
+    </div>
+    <div class="field">
+      <label for="cwTitle">Nom de la liste</label>
+      <input id="cwTitle" class="input" maxlength="100" value="Noël 2026" />
+    </div>
+    <div class="field">
+      <label>Visuel de couverture</label>
+      <div class="cover-grid" id="createCoverGrid">
+        ${COVER_PRESETS.map((p, idx) => `
+          <button type="button" class="cover-option ${idx === 0 ? "selected" : ""}" data-cover="${p.key}" style="background:${p.gradient};">
+            ${escapeHtml(p.label)}
+          </button>
+        `).join("")}
+      </div>
+    </div>
+    <div class="field">
+      <label for="cwLinks">Ajout rapide par liens web (optionnel)</label>
+      <textarea id="cwLinks" class="textarea" placeholder="Collez un ou plusieurs liens produits (un par ligne)..."></textarea>
+      <small id="cwLinksCount" style="color:var(--text-muted);">Aucun lien détecté</small>
+    </div>
+  `;
+
+  let listType = "NOEL";
+  let year = 2026;
+  let coverKey = "cadeaux";
+
+  openModal("Nouvelle liste", bodyHtml, [
+    { label: "Annuler", className: "btn-outline", onClick: closeModal },
+    {
+      label: "Créer la liste",
+      className: "btn-primary",
+      onClick: async (el, btn) => {
+        const title = el.querySelector("#cwTitle").value.trim();
+        const rawLinksText = el.querySelector("#cwLinks").value;
+        const dayVal = parseInt(el.querySelector("#cwDay").value, 10);
+        const monthVal = parseInt(el.querySelector("#cwMonth").value, 10);
+        if (!title) {
+          showToast("Entrez un nom de liste.");
+          return;
+        }
+        btn.disabled = true;
+        try {
+          await createWishlistAction({
+            title,
+            year,
+            listType,
+            eventDay: isNaN(dayVal) ? null : dayVal,
+            eventMonth: isNaN(monthVal) ? null : monthVal,
+            coverKey,
+            coverUrl: null,
+            rawLinksText
+          });
+          closeModal();
+        } catch (err) {
+          showToast(err?.message || "Erreur lors de la création.");
+          btn.disabled = false;
+        }
+      }
+    }
+  ]);
+
+  const body = document.getElementById("modalBody");
+  const titleInput = body.querySelector("#cwTitle");
+  const bdayRow = body.querySelector("#createBdayDateRow");
+
+  body.querySelectorAll("#createTypeChips .chip").forEach(chip => {
+    chip.addEventListener("click", () => {
+      const oldDefault = listType === "NOEL" ? `Noël ${year}` : `Anniversaire ${year}`;
+      listType = chip.dataset.type;
+      body.querySelectorAll("#createTypeChips .chip").forEach(c => c.className = "chip");
+      chip.className = `chip ${listType === "NOEL" ? "active-noel" : "active-anniversaire"}`;
+      bdayRow.classList.toggle("hidden", listType !== "ANNIVERSAIRE");
+      if (titleInput.value === oldDefault || !titleInput.value.trim()) {
+        titleInput.value = listType === "NOEL" ? `Noël ${year}` : `Anniversaire ${year}`;
+      }
+      if (coverKey === "cadeaux" || coverKey === "anniversaire") {
+        coverKey = listType === "NOEL" ? "cadeaux" : "anniversaire";
+        body.querySelectorAll(".cover-option").forEach(o => o.classList.toggle("selected", o.dataset.cover === coverKey));
+      }
+    });
+  });
+
+  body.querySelectorAll("#createYearChips .chip").forEach(chip => {
+    chip.addEventListener("click", () => {
+      const oldDefault = listType === "NOEL" ? `Noël ${year}` : `Anniversaire ${year}`;
+      year = parseInt(chip.dataset.year, 10);
+      body.querySelectorAll("#createYearChips .chip").forEach(c => c.className = "chip");
+      chip.className = "chip active-all";
+      if (titleInput.value === oldDefault || !titleInput.value.trim()) {
+        titleInput.value = listType === "NOEL" ? `Noël ${year}` : `Anniversaire ${year}`;
+      }
+    });
+  });
+
+  body.querySelectorAll(".cover-option").forEach(opt => {
+    opt.addEventListener("click", () => {
+      coverKey = opt.dataset.cover;
+      body.querySelectorAll(".cover-option").forEach(o => o.classList.toggle("selected", o.dataset.cover === coverKey));
+    });
+  });
+
+  body.querySelector("#cwLinks").addEventListener("input", (e) => {
+    const urls = extractUrlsFromText(e.target.value, 25);
+    body.querySelector("#cwLinksCount").textContent = urls.length
+      ? `${urls.length} lien(s) détecté(s) pour création automatique`
+      : "Aucun lien détecté";
+  });
+}
+
+function openJoinByCodeModal(prefill = "") {
+  openModal("Rejoindre une liste", `
+    <p style="margin:0;color:var(--text-muted);">
+      Saisissez le code secret partagé par un proche (exemple : <strong>KDO7X9P2M</strong>).
+    </p>
+    <div class="field">
+      <label for="joinCodeInput">Code d'invitation</label>
+      <input id="joinCodeInput" class="input" maxlength="20" value="${escapeHtml(prefill)}" placeholder="KDOXXXXXX" style="text-transform:uppercase;" />
+    </div>
+  `, [
+    { label: "Annuler", className: "btn-outline", onClick: closeModal },
+    {
+      label: "Rejoindre",
+      className: "btn-primary",
+      onClick: async (el, btn) => {
+        const code = el.querySelector("#joinCodeInput").value;
+        btn.disabled = true;
+        try {
+          await joinWishlistByCodeAction(code);
+          closeModal();
+        } catch (err) {
+          showToast(err?.message || "Impossible de rejoindre cette liste.");
+          btn.disabled = false;
+        }
+      }
+    }
+  ]);
+}
+
+function openGiftFormModal(wl, existingItem = null) {
+  const currentStars = existingItem ? (PRIORITY_MAP[existingItem.priority]?.stars || 3) : 3;
+  openModal(existingItem ? "Modifier le cadeau" : "Ajouter un cadeau", `
+    <div class="field">
+      <label for="gfTitle">Nom du cadeau *</label>
+      <input id="gfTitle" class="input" maxlength="120" value="${escapeHtml(existingItem?.title || "")}" placeholder="Ex: Casque audio, Livre..." />
+    </div>
+    <div class="row-wrap">
+      <div class="field" style="flex:1;">
+        <label for="gfPrice">Prix (€)</label>
+        <input id="gfPrice" class="input" type="number" step="0.01" min="0" value="${existingItem?.price ?? ""}" placeholder="49.90" />
+      </div>
+      <div class="field" style="flex:1;">
+        <label for="gfPriority">Envie (étoiles)</label>
+        <select id="gfPriority" class="select">
+          <option value="STAR_5" ${currentStars === 5 ? "selected" : ""}>★★★★★ Coup de cœur</option>
+          <option value="STAR_4" ${currentStars === 4 ? "selected" : ""}>★★★★ Très envie</option>
+          <option value="STAR_3" ${currentStars === 3 ? "selected" : ""}>★★★ J'aimerais bien</option>
+          <option value="STAR_2" ${currentStars === 2 ? "selected" : ""}>★★ Idée sympa</option>
+          <option value="STAR_1" ${currentStars === 1 ? "selected" : ""}>★ Petite idée</option>
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <label for="gfUrl">Lien marchand (optionnel)</label>
+      <input id="gfUrl" class="input" type="url" value="${escapeHtml(existingItem?.productUrl || "")}" placeholder="https://www.boutique.fr/..." />
+    </div>
+    <div class="field">
+      <label for="gfImage">URL de la photo (optionnel)</label>
+      <input id="gfImage" class="input" type="url" value="${escapeHtml(existingItem?.imageUrl || "")}" placeholder="https://.../photo.jpg" />
+    </div>
+    <div class="row-wrap">
+      <div class="field" style="flex:1;">
+        <label for="gfSize">Taille / Pointure</label>
+        <input id="gfSize" class="input" maxlength="40" value="${escapeHtml(existingItem?.size || "")}" placeholder="M, 42..." />
+      </div>
+      <div class="field" style="flex:1;">
+        <label for="gfColor">Couleur</label>
+        <input id="gfColor" class="input" maxlength="40" value="${escapeHtml(existingItem?.color || "")}" placeholder="Noir, Vert..." />
+      </div>
+    </div>
+    <div class="field">
+      <label for="gfDesc">Précisions (optionnel)</label>
+      <textarea id="gfDesc" class="textarea" maxlength="500" placeholder="Édition, modèle exact...">${escapeHtml(existingItem?.description || "")}</textarea>
+    </div>
+  `, [
+    { label: "Annuler", className: "btn-outline", onClick: closeModal },
+    {
+      label: "Enregistrer",
+      className: "btn-primary",
+      onClick: async (el, btn) => {
+        const priceStr = el.querySelector("#gfPrice").value.trim().replace(",", ".");
+        const parsedPrice = priceStr ? parseFloat(priceStr) : null;
+        btn.disabled = true;
+        try {
+          await saveGiftAction(wl, existingItem, {
+            title: el.querySelector("#gfTitle").value,
+            price: parsedPrice,
+            priority: el.querySelector("#gfPriority").value,
+            productUrl: safeHttpUrl(el.querySelector("#gfUrl").value),
+            imageUrl: safeHttpUrl(el.querySelector("#gfImage").value),
+            size: el.querySelector("#gfSize").value.trim(),
+            color: el.querySelector("#gfColor").value.trim(),
+            description: el.querySelector("#gfDesc").value.trim()
+          });
+          closeModal();
+        } catch (err) {
+          showToast(err?.message || "Erreur lors de l'enregistrement.");
+          btn.disabled = false;
+        }
+      }
+    }
+  ]);
+}
+
+function openShareModal(wl) {
+  const shareUrl = `${location.origin}${location.pathname}?code=${encodeURIComponent(wl.shareCode)}`;
+  const emails = wl.invitedEmails || [];
+  openModal("Inviter mes proches", `
+    <div class="stack">
+      <div>
+        <div style="font-size:0.85rem;color:var(--text-muted);margin-bottom:6px;">Code secret à partager :</div>
+        <div class="row-wrap">
+          <span class="code-box">${escapeHtml(wl.shareCode)}</span>
+          <button id="copyCodeBtn" class="btn btn-tonal" type="button">Copier le code</button>
+          <button id="copyLinkBtn" class="btn btn-outline" type="button">Copier le lien web</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="inviteEmailInput">Inviter par adresse Google (e-mail)</label>
+        <div class="row-wrap">
+          <input id="inviteEmailInput" class="input" type="email" placeholder="proche@gmail.com" style="flex:1;" />
+          <button id="addInviteEmailBtn" class="btn btn-secondary" type="button">Ajouter</button>
+        </div>
+      </div>
+      <div id="invitedEmailsList" class="chip-row">
+        ${emails.map(em => `<span class="tag">${escapeHtml(em)}</span>`).join("") || `<span style="color:var(--text-muted);font-size:0.85rem;">Aucune invitation par e-mail pour le moment.</span>`}
+      </div>
+    </div>
+  `, [
+    { label: "Fermer", className: "btn-primary", onClick: closeModal }
+  ]);
+
+  const body = document.getElementById("modalBody");
+  body.querySelector("#copyCodeBtn").addEventListener("click", async () => {
+    await navigator.clipboard.writeText(wl.shareCode);
+    showToast("Code copié !");
+  });
+  body.querySelector("#copyLinkBtn").addEventListener("click", async () => {
+    await navigator.clipboard.writeText(shareUrl);
+    showToast("Lien d'invitation web copié !");
+  });
+  body.querySelector("#addInviteEmailBtn").addEventListener("click", async () => {
+    const email = body.querySelector("#inviteEmailInput").value.trim().toLowerCase();
+    if (!email.includes("@")) {
+      showToast("Entrez une adresse e-mail valide.");
+      return;
+    }
+    try {
+      await updateDoc(doc(state.db, "wishlists", wl.id), {
+        invitedEmails: arrayUnion(email),
+        updatedAt: serverTimestamp()
+      });
+      body.querySelector("#inviteEmailInput").value = "";
+      showToast(`Invitation envoyée à ${email}`);
+      closeModal();
+    } catch (err) {
+      showToast(err?.message || "Erreur lors de l'ajout.");
+    }
+  });
+}
+
+function openReserveModal(wl, item) {
+  openModal("Réserver ce cadeau", `
+    <p style="margin:0;">Vous réservez <strong>${escapeHtml(item.title)}</strong> pour ${escapeHtml(wl.ownerName)}. Le créateur ne le saura pas !</p>
+    <div class="field">
+      <label for="resNoteInput">Note pour la famille (optionnel)</label>
+      <input id="resNoteInput" class="input" maxlength="300" placeholder="Ex: Commandé, livraison mardi..." />
+    </div>
+  `, [
+    { label: "Annuler", className: "btn-outline", onClick: closeModal },
+    {
+      label: "Confirmer la réservation",
+      className: "btn-secondary",
+      onClick: async (el, btn) => {
+        btn.disabled = true;
+        try {
+          await reserveGiftAction(wl, item, el.querySelector("#resNoteInput").value);
+          closeModal();
+        } catch (err) {
+          showToast(err?.message || "Impossible de réserver.");
+          btn.disabled = false;
+        }
+      }
+    }
+  ]);
+}
+
+// --- Renderers ---
+function renderFilterChips(activeFilter, lists, onSelectPrefix) {
+  const allCount = lists.length;
+  const noelCount = lists.filter(w => getOccasionType(w) === "NOEL").length;
+  const bdayCount = lists.filter(w => getOccasionType(w) === "ANNIVERSAIRE").length;
+  return `
+    <div class="chip-row">
+      <button type="button" class="chip ${activeFilter === "ALL" ? "active-all" : ""}" data-${onSelectPrefix}="ALL">
+        ✨ Toutes (${allCount})
+      </button>
+      <button type="button" class="chip ${activeFilter === "NOEL" ? "active-noel" : ""}" data-${onSelectPrefix}="NOEL">
+        🎄 Noël (${noelCount})
+      </button>
+      <button type="button" class="chip ${activeFilter === "ANNIVERSAIRE" ? "active-anniversaire" : ""}" data-${onSelectPrefix}="ANNIVERSAIRE">
+        🎂 Anniversaires (${bdayCount})
+      </button>
+    </div>
+  `;
+}
+
+function renderWishlistCard(wl, isMine) {
+  const type = getOccasionType(wl);
+  const typeClass = type === "ANNIVERSAIRE" ? "anniversaire" : "noel";
+  const cardClass = type === "ANNIVERSAIRE" ? "card-anniversaire" : "card-noel";
+  const count = (wl.itemIds || []).length;
+  return `
+    <div class="card ${cardClass} stack" style="gap:10px;cursor:pointer;" data-open-${isMine ? "my" : "shared"}="${escapeHtml(wl.id)}">
+      <div class="row-wrap" style="justify-content:space-between;">
+        <span class="occasion-badge ${typeClass}">${type === "ANNIVERSAIRE" ? "🎂" : "❄️"} ${escapeHtml(getOccasionLabel(wl))}</span>
+        <span class="tag">${count} cadeau(x)</span>
+      </div>
+      <div>
+        <div style="font-size:1.1rem;font-weight:800;">${escapeHtml(wl.title)}</div>
+        <div style="font-size:0.86rem;color:var(--text-muted);margin-top:2px;">
+          ${isMine ? `Code : <strong>${escapeHtml(wl.shareCode)}</strong> • ${(wl.memberUids || []).length} proche(s)` : `Liste de <strong>${escapeHtml(wl.ownerName)}</strong>`}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderGiftCard(item, { isMine, wl, reservation }) {
+  const img = safeHttpUrl(item.imageUrl);
+  const url = safeHttpUrl(item.productUrl);
+  const prio = PRIORITY_MAP[item.priority] || PRIORITY_MAP.STAR_3;
+  const uid = state.user?.uid;
+  const isReservedByMe = reservation && reservation.reservedByUid === uid;
+
+  let resBlock = "";
+  if (!isMine) {
+    if (reservation) {
+      resBlock = `
+        <div class="row-wrap" style="margin-top:10px;">
+          <span class="tag tag-reserved">🎁 Réservé par ${escapeHtml(isReservedByMe ? "vous" : reservation.reservedByName)}</span>
+          ${reservation.note ? `<span class="tag">💬 ${escapeHtml(reservation.note)}</span>` : ""}
+          ${isReservedByMe ? `<button type="button" class="btn btn-outline" data-cancel-res="${escapeHtml(item.id)}" style="min-height:40px;padding:6px 12px;">Annuler ma réservation</button>` : ""}
+        </div>
+      `;
+    } else {
+      resBlock = `
+        <div class="row-wrap" style="margin-top:10px;">
+          <span class="tag tag-available">Disponible</span>
+          <button type="button" class="btn btn-secondary" data-reserve-item="${escapeHtml(item.id)}" style="min-height:42px;padding:8px 14px;">Réserver en secret</button>
+        </div>
+      `;
+    }
+  } else {
+    resBlock = `
+      <div class="row-wrap" style="margin-top:10px;">
+        <button type="button" class="btn btn-tonal" data-edit-gift="${escapeHtml(item.id)}" style="min-height:40px;padding:6px 12px;">Modifier</button>
+        <button type="button" class="btn btn-danger" data-delete-gift="${escapeHtml(item.id)}" style="min-height:40px;padding:6px 12px;">Supprimer</button>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="gift-card">
+      ${img
+        ? `<img class="gift-thumb" src="${escapeHtml(img)}" alt="${escapeHtml(item.title)}" loading="lazy" />`
+        : `<div class="gift-thumb">🎁</div>`}
+      <div class="gift-body">
+        <h3 class="gift-title">${escapeHtml(item.title)}</h3>
+        ${item.description ? `<p style="margin:2px 0 6px;font-size:0.86rem;color:var(--text-muted);">${escapeHtml(item.description)}</p>` : ""}
+        <div class="gift-meta">
+          ${item.price !== undefined && item.price !== null ? `<span class="tag tag-price">${escapeHtml(formatPrice(item.price))}</span>` : ""}
+          <span class="tag tag-stars">${escapeHtml(prio.label)}</span>
+          ${item.size ? `<span class="tag">Taille : ${escapeHtml(item.size)}</span>` : ""}
+          ${item.color ? `<span class="tag">Couleur : ${escapeHtml(item.color)}</span>` : ""}
+          ${url ? `<a class="tag" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:var(--primary);">Voir le site ↗</a>` : ""}
+        </div>
+        ${resBlock}
+      </div>
+    </div>
+  `;
+}
+
+function renderActiveTab() {
+  const container = document.getElementById("tabContent");
+  if (!state.user) return;
+
+  if (state.activeTab === "home") renderHomeTab(container);
+  else if (state.activeTab === "mylist") renderMyListTab(container);
+  else if (state.activeTab === "shared") renderSharedTab(container);
+  else renderActivityTab(container);
+}
+
+function renderHomeTab(container) {
+  const firstName = (state.user.displayName || "Bienvenue").split(" ")[0];
+  const combined = [...state.myWishlists, ...state.sharedWishlists];
+  const filteredMy = state.homeFilter === "ALL" ? state.myWishlists : state.myWishlists.filter(w => getOccasionType(w) === state.homeFilter);
+  const filteredShared = state.homeFilter === "ALL" ? state.sharedWishlists : state.sharedWishlists.filter(w => getOccasionType(w) === state.homeFilter);
+
+  container.innerHTML = `
+    <div class="card stack">
+      <div class="row-wrap" style="justify-content:space-between;">
+        <div>
+          <h1 style="margin:0;font-size:1.5rem;">Bonjour ${escapeHtml(firstName)} 👋</h1>
+          <p style="margin:4px 0 0;color:var(--text-muted);font-size:0.92rem;">Vos listes sont synchronisées en direct avec votre téléphone.</p>
+        </div>
+      </div>
+      <div class="row-wrap">
+        <button id="homeCreateBtn" class="btn btn-primary" type="button">+ Nouvelle liste</button>
+        <button id="homeJoinBtn" class="btn btn-outline" type="button">🔑 Rejoindre avec un code</button>
+      </div>
+    </div>
+
+    ${state.pendingInvites.length ? `
+      <div class="card stack" style="border-color:var(--tertiary);">
+        <strong>📩 ${state.pendingInvites.length} invitation(s) en attente</strong>
+        ${state.pendingInvites.map(inv => `
+          <div class="row-wrap" style="justify-content:space-between;">
+            <span><strong>${escapeHtml(inv.title)}</strong> par ${escapeHtml(inv.ownerName)}</span>
+            <button class="btn btn-secondary" type="button" data-accept-invite="${escapeHtml(inv.id)}">Accepter</button>
+          </div>
+        `).join("")}
+      </div>
+    ` : ""}
+
+    ${renderFilterChips(state.homeFilter, combined, "home-filter")}
+
+    <div class="stack">
+      <h2 style="margin:0;font-size:1.12rem;">Mes listes (${filteredMy.length})</h2>
+      ${filteredMy.length
+        ? `<div class="grid-2">${filteredMy.map(wl => renderWishlistCard(wl, true)).join("")}</div>`
+        : `<div class="card" style="color:var(--text-muted);">Aucune liste personnelle pour ce filtre.</div>`}
+    </div>
+
+    <div class="stack">
+      <h2 style="margin:0;font-size:1.12rem;">Listes de la famille (${filteredShared.length})</h2>
+      ${filteredShared.length
+        ? `<div class="grid-2">${filteredShared.map(wl => renderWishlistCard(wl, false)).join("")}</div>`
+        : `<div class="card" style="color:var(--text-muted);">Aucune liste partagée pour ce filtre.</div>`}
+    </div>
+  `;
+
+  container.querySelector("#homeCreateBtn").addEventListener("click", openCreateWishlistModal);
+  container.querySelector("#homeJoinBtn").addEventListener("click", () => openJoinByCodeModal(""));
+  container.querySelectorAll("[data-home-filter]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.homeFilter = btn.dataset.homeFilter;
+      renderActiveTab();
+    });
+  });
+  container.querySelectorAll("[data-open-my]").forEach(el => {
+    el.addEventListener("click", () => {
+      state.selectedMyWishlistId = el.dataset.openMy;
+      state.activeTab = "mylist";
+      updateNavButtons();
+      subscribeMyItems();
+      renderActiveTab();
+    });
+  });
+  container.querySelectorAll("[data-open-shared]").forEach(el => {
+    el.addEventListener("click", () => {
+      state.selectedSharedWishlistId = el.dataset.openShared;
+      state.activeTab = "shared";
+      updateNavButtons();
+      subscribeSharedDetail();
+      renderActiveTab();
+    });
+  });
+  container.querySelectorAll("[data-accept-invite]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const inv = state.pendingInvites.find(x => x.id === btn.dataset.acceptInvite);
+      if (inv) await acceptEmailInviteAction(inv);
+    });
+  });
+}
+
+function renderMyListTab(container) {
+  const activeWl = state.myWishlists.find(w => w.id === state.selectedMyWishlistId) || state.myWishlists[0] || null;
+
+  if (!activeWl) {
+    container.innerHTML = `
+      <div class="card stack" style="text-align:center;padding:36px 20px;">
+        <h2 style="margin:0;">Créez votre première liste</h2>
+        <p style="margin:0;color:var(--text-muted);">Préparez vos idées cadeaux pour Noël ou un anniversaire et partagez le code avec vos proches.</p>
+        <div><button id="emptyCreateBtn" class="btn btn-primary" type="button">+ Nouvelle liste</button></div>
+      </div>
+    `;
+    container.querySelector("#emptyCreateBtn").addEventListener("click", openCreateWishlistModal);
+    return;
+  }
+
+  const totalBudget = state.myItems.reduce((acc, it) => acc + (Number(it.price) || 0), 0);
+  const type = getOccasionType(activeWl);
+
+  container.innerHTML = `
+    <div class="row-wrap" style="justify-content:space-between;">
+      <div class="chip-row">
+        ${state.myWishlists.map(w => `
+          <button type="button" class="chip ${w.id === activeWl.id ? (getOccasionType(w) === "ANNIVERSAIRE" ? "active-anniversaire" : "active-noel") : ""}" data-select-my="${escapeHtml(w.id)}">
+            ${getOccasionType(w) === "ANNIVERSAIRE" ? "🎂" : "🎄"} ${escapeHtml(w.title)}
+          </button>
+        `).join("")}
+      </div>
+      <button id="myNewListBtn" class="btn btn-tonal" type="button">+ Nouvelle liste</button>
+    </div>
+
+    <div class="card ${type === "ANNIVERSAIRE" ? "card-anniversaire" : "card-noel"} stack">
+      <div class="cover-banner" style="${getCoverStyle(activeWl)}">
+        <div class="cover-banner-content">
+          <span class="occasion-badge ${type === "ANNIVERSAIRE" ? "anniversaire" : "noel"}">${escapeHtml(getOccasionLabel(activeWl))}</span>
+          <h1 style="margin:6px 0 0;font-size:1.5rem;">${escapeHtml(activeWl.title)}</h1>
+        </div>
+      </div>
+      <div style="color:var(--text-muted);font-size:0.9rem;">
+        ${state.myItems.length} cadeau(x)${totalBudget > 0 ? ` • ${escapeHtml(formatPrice(totalBudget))}` : ""} • Code : <strong>${escapeHtml(activeWl.shareCode)}</strong> • ${(activeWl.memberUids || []).length} proche(s)
+      </div>
+      <div class="row-wrap">
+        <button id="myAddGiftBtn" class="btn btn-primary" type="button">+ Ajouter un cadeau</button>
+        <button id="myShareBtn" class="btn btn-outline" type="button">👥 Inviter (${escapeHtml(activeWl.shareCode)})</button>
+        <button id="myDeleteListBtn" class="btn btn-danger" type="button">Supprimer la liste</button>
+      </div>
+    </div>
+
+    <div class="stack">
+      ${state.myItems.length
+        ? state.myItems.map(item => renderGiftCard(item, { isMine: true, wl: activeWl })).join("")
+        : `<div class="card" style="text-align:center;color:var(--text-muted);">Cette liste est encore vide. Cliquez sur « + Ajouter un cadeau ».</div>`}
+    </div>
+  `;
+
+  container.querySelector("#myNewListBtn").addEventListener("click", openCreateWishlistModal);
+  container.querySelector("#myAddGiftBtn").addEventListener("click", () => openGiftFormModal(activeWl, null));
+  container.querySelector("#myShareBtn").addEventListener("click", () => openShareModal(activeWl));
+  container.querySelector("#myDeleteListBtn").addEventListener("click", async () => {
+    if (confirm(`Supprimer définitivement la liste « ${activeWl.title} » ?`)) {
+      await deleteWishlistAction(activeWl);
+    }
+  });
+  container.querySelectorAll("[data-select-my]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.selectedMyWishlistId = btn.dataset.selectMy;
+      subscribeMyItems();
+      renderActiveTab();
+    });
+  });
+  container.querySelectorAll("[data-edit-gift]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const item = state.myItems.find(x => x.id === btn.dataset.editGift);
+      if (item) openGiftFormModal(activeWl, item);
+    });
+  });
+  container.querySelectorAll("[data-delete-gift]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const item = state.myItems.find(x => x.id === btn.dataset.deleteGift);
+      if (item && confirm(`Retirer « ${item.title} » ?`)) {
+        await deleteGiftAction(activeWl, item);
+      }
+    });
+  });
+}
+
+function renderSharedTab(container) {
+  const selected = state.sharedWishlists.find(w => w.id === state.selectedSharedWishlistId) || null;
+  if (selected) {
+    const type = getOccasionType(selected);
+    container.innerHTML = `
+      <div class="row-wrap">
+        <button id="backSharedBtn" class="btn btn-outline" type="button">← Toutes les listes partagées</button>
+      </div>
+      <div class="card ${type === "ANNIVERSAIRE" ? "card-anniversaire" : "card-noel"} stack">
+        <div class="cover-banner" style="${getCoverStyle(selected)}">
+          <div class="cover-banner-content">
+            <span class="occasion-badge ${type === "ANNIVERSAIRE" ? "anniversaire" : "noel"}">${escapeHtml(getOccasionLabel(selected))}</span>
+            <h1 style="margin:6px 0 0;font-size:1.45rem;">${escapeHtml(selected.title)} — ${escapeHtml(selected.ownerName)}</h1>
+          </div>
+        </div>
+        <div class="secret-banner">🤫 Les réservations sont secrètes : ${escapeHtml(selected.ownerName)} ne les voit jamais.</div>
+      </div>
+      <div class="stack">
+        ${state.sharedItems.length
+          ? state.sharedItems.map(item => renderGiftCard(item, { isMine: false, wl: selected, reservation: state.sharedReservations[item.id] })).join("")
+          : `<div class="card" style="color:var(--text-muted);">Aucun cadeau dans cette liste pour le moment.</div>`}
+      </div>
+    `;
+    container.querySelector("#backSharedBtn").addEventListener("click", () => {
+      state.selectedSharedWishlistId = null;
+      subscribeSharedDetail();
+      renderActiveTab();
+    });
+    container.querySelectorAll("[data-reserve-item]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const item = state.sharedItems.find(x => x.id === btn.dataset.reserveItem);
+        if (item) openReserveModal(selected, item);
+      });
+    });
+    container.querySelectorAll("[data-cancel-res]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const item = state.sharedItems.find(x => x.id === btn.dataset.cancelRes);
+        if (item) await cancelReservationAction(selected, item);
+      });
+    });
+    return;
+  }
+
+  const filtered = state.sharedFilter === "ALL"
+    ? state.sharedWishlists
+    : state.sharedWishlists.filter(w => getOccasionType(w) === state.sharedFilter);
+
+  container.innerHTML = `
+    <div class="card row-wrap" style="justify-content:space-between;">
+      <div>
+        <h2 style="margin:0;">Listes de mes proches</h2>
+        <p style="margin:4px 0 0;color:var(--text-muted);font-size:0.9rem;">Rejoignez une liste avec un code et réservez en toute discrétion.</p>
+      </div>
+      <button id="sharedJoinBtn" class="btn btn-primary" type="button">🔑 Rejoindre avec un code</button>
+    </div>
+
+    ${renderFilterChips(state.sharedFilter, state.sharedWishlists, "shared-filter")}
+
+    ${filtered.length
+      ? `<div class="grid-2">${filtered.map(wl => renderWishlistCard(wl, false)).join("")}</div>`
+      : `<div class="card" style="color:var(--text-muted);">Aucune liste partagée trouvée.</div>`}
+  `;
+
+  container.querySelector("#sharedJoinBtn").addEventListener("click", () => openJoinByCodeModal(""));
+  container.querySelectorAll("[data-shared-filter]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.sharedFilter = btn.dataset.sharedFilter;
+      renderActiveTab();
+    });
+  });
+  container.querySelectorAll("[data-open-shared]").forEach(el => {
+    el.addEventListener("click", () => {
+      state.selectedSharedWishlistId = el.dataset.openShared;
+      subscribeSharedDetail();
+      renderActiveTab();
+    });
+  });
+}
+
+function renderActivityTab(container) {
+  const uid = state.user.uid;
+  const unread = state.notifications.filter(n => n.actorUid !== uid && !(n.readByUids || []).includes(uid)).length;
+  container.innerHTML = `
+    <div class="card row-wrap" style="justify-content:space-between;">
+      <div>
+        <h2 style="margin:0;">Activité familiale</h2>
+        <p style="margin:4px 0 0;color:var(--text-muted);font-size:0.9rem;">Suivez les réservations en direct (cachées au créateur de chaque liste).</p>
+      </div>
+      ${unread > 0 ? `<button id="markAllReadBtn" class="btn btn-tonal" type="button">Tout marquer comme lu</button>` : ""}
+    </div>
+
+    <div class="stack">
+      ${state.notifications.length
+        ? state.notifications.map(n => {
+            const isUnread = n.actorUid !== uid && !(n.readByUids || []).includes(uid);
+            const verb = n.action === "UNRESERVED" ? "a libéré" : "a réservé";
+            return `
+              <div class="card" style="${isUnread ? "border-color:var(--primary);" : ""}">
+                <div class="row-wrap" style="justify-content:space-between;">
+                  <strong>${escapeHtml(n.actorName)} ${verb} « ${escapeHtml(n.itemTitle)} »</strong>
+                  ${isUnread ? `<span class="tag tag-reserved">Nouveau</span>` : ""}
+                </div>
+                <div style="font-size:0.86rem;color:var(--text-muted);margin-top:4px;">
+                  Sur la liste <strong>${escapeHtml(n.wishlistTitle)}</strong> (${escapeHtml(n.ownerName)})
+                </div>
+              </div>
+            `;
+          }).join("")
+        : `<div class="card" style="color:var(--text-muted);">Aucune activité récente.</div>`}
+    </div>
+  `;
+
+  const markBtn = container.querySelector("#markAllReadBtn");
+  if (markBtn) markBtn.addEventListener("click", markAllNotificationsReadAction);
+}
+
+boot();
