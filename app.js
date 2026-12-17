@@ -363,6 +363,9 @@ async function boot() {
     const urlCode = new URLSearchParams(location.search).get("code");
     if (urlCode) {
       history.replaceState({}, "", location.pathname);
+      openJoinByCodeModal(urlCode);
+    }
+
     // Check Bookmarklet parameters (?addUrl=...&addTitle=...&addImg=...&addPrice=...)
     const params = new URLSearchParams(location.search);
     const addUrl = params.get("addUrl");
