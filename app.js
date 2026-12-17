@@ -365,6 +365,31 @@ async function boot() {
       openJoinByCodeModal(urlCode);
     }
 
+    // Check Bookmarklet parameters (?addUrl=...&addTitle=...&addImg=...)
+    const params = new URLSearchParams(location.search);
+    const addUrl = params.get("addUrl");
+    if (addUrl) {
+      const prefillItem = {
+        title: params.get("addTitle") || "",
+        productUrl: addUrl,
+        imageUrl: params.get("addImg") || "",
+        priority: "STAR_3"
+      };
+      history.replaceState({}, "", location.pathname);
+      // On attend un court instant que les listes soient chargées depuis Firestore
+      setTimeout(() => {
+        const targetWl = state.myWishlists.find(w => w.id === state.selectedMyWishlistId) || state.myWishlists[0];
+        if (targetWl) {
+          state.activeTab = "mylist";
+          updateNavButtons();
+          renderActiveTab();
+          openGiftFormModal(targetWl, null, prefillItem);
+        } else {
+          showToast("Créez d'abord une liste pour y ajouter ce cadeau.");
+        }
+      }, 900);
+    }
+
     renderActiveTab();
   });
 }
@@ -879,37 +904,38 @@ async function cancelReservationAction(wl, item) {
     wishlistTitle: (wl.title || "Liste").slice(0, 100),
     year: wl.year || 2026,
     ownerId: wl.ownerId,
-    ownerName: (wl.ownerName || "Proche").slice(0, 80),
-    itemId: item.id,
-    itemTitle: (item.title || "Cadeau").slice(0, 120),
-    actorUid: uid,
-    actorName,
-    action: "UNRESERVED",
-    memberUids: safeMembers,
-    readByUids: [uid],
-    createdAt: serverTimestamp()
-  });
-  await batch.commit();
-  showToast("Réservation annulée.");
-}
-
-async function markAllNotificationsReadAction() {
-  const uid = state.user.uid;
-  const unread = state.notifications.filter(n => n.actorUid !== uid && !(n.readByUids || []).includes(uid));
-  for (const n of unread) {
-    await updateDoc(doc(state.db, "notifications", n.id), { readByUids: arrayUnion(uid) });
-  }
-}
-
-// --- Modals ---
-function openCreateWishlistModal() {
-  const bodyHtml = `
+function openGiftFormModal(wl, existingItem = null, prefill = null) {
+  const source = existingItem || prefill || {};
+  const currentStars = source.priority ? (PRIORITY_MAP[source.priority]?.stars || 3) : 3;
+  openModal(existingItem ? "Modifier le cadeau" : "Ajouter un cadeau", `
     <div class="field">
-      <label>Type de liste</label>
-      <div class="chip-row" id="createTypeChips">
-        <button type="button" class="chip active-noel" data-type="NOEL">🎄 Noël</button>
-        <button type="button" class="chip" data-type="ANNIVERSAIRE">🎂 Anniversaire</button>
+      <label for="gfTitle">Nom du cadeau *</label>
+      <input id="gfTitle" class="input" maxlength="120" value="${escapeHtml(source.title || "")}" placeholder="Ex: Casque audio, Livre..." />
+    </div>
+    <div class="row-wrap">
+      <div class="field" style="flex:1;">
+        <label for="gfPrice">Prix (€)</label>
+        <input id="gfPrice" class="input" type="number" step="0.01" min="0" value="${source.price ?? ""}" placeholder="49.90" />
       </div>
+      <div class="field" style="flex:1;">
+        <label for="gfPriority">Envie (étoiles)</label>
+        <select id="gfPriority" class="select">
+          <option value="STAR_5" ${currentStars === 5 ? "selected" : ""}>★★★★★ Coup de cœur</option>
+          <option value="STAR_4" ${currentStars === 4 ? "selected" : ""}>★★★★ Très envie</option>
+          <option value="STAR_3" ${currentStars === 3 ? "selected" : ""}>★★★ J'aimerais bien</option>
+          <option value="STAR_2" ${currentStars === 2 ? "selected" : ""}>★★ Idée sympa</option>
+          <option value="STAR_1" ${currentStars === 1 ? "selected" : ""}>★ Petite idée</option>
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <label for="gfUrl">Lien marchand (optionnel)</label>
+      <input id="gfUrl" class="input" type="url" value="${escapeHtml(source.productUrl || "")}" placeholder="https://www.boutique.fr/..." />
+    </div>
+    <div class="field">
+      <label for="gfImage">URL de la photo (optionnel)</label>
+      <input id="gfImage" class="input" type="url" value="${escapeHtml(source.imageUrl || "")}" placeholder="https://.../photo.jpg" />
+    </div>
     </div>
     <div class="field">
       <label>Année</label>
