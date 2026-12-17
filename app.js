@@ -1117,44 +1117,44 @@ function openGiftFormModal(wl, existingItem = null) {
       onClick: async (el, btn) => {
         const priceStr = el.querySelector("#gfPrice").value.trim().replace(",", ".");
         const parsedPrice = priceStr ? parseFloat(priceStr) : null;
-        btn.disabled = true;
-        try {
-          await saveGiftAction(wl, existingItem, {
-            title: el.querySelector("#gfTitle").value,
-            price: parsedPrice,
-            priority: el.querySelector("#gfPriority").value,
-            productUrl: safeHttpUrl(el.querySelector("#gfUrl").value),
-            imageUrl: safeHttpUrl(el.querySelector("#gfImage").value),
-            size: el.querySelector("#gfSize").value.trim(),
-            color: el.querySelector("#gfColor").value.trim(),
-            description: el.querySelector("#gfDesc").value.trim()
-          });
-          closeModal();
-        } catch (err) {
-          showToast(err?.message || "Erreur lors de l'enregistrement.");
-          btn.disabled = false;
-        }
-      }
-    }
-  ]);
-
-  // Auto-détection du lien et pré-remplissage du nom du cadeau
+  // Auto-détection du lien et pré-remplissage du nom + photo du cadeau
   const body = document.getElementById("modalBody");
   const urlInput = body.querySelector("#gfUrl");
   const titleInput = body.querySelector("#gfTitle");
+  const imageInput = body.querySelector("#gfImage");
   if (urlInput && titleInput) {
-    const handleUrlAutoFill = () => {
+    const handleUrlAutoFill = async () => {
       let raw = urlInput.value.trim();
       if (!raw) return;
       if (/^www\./i.test(raw)) {
         raw = "https://" + raw;
         urlInput.value = raw;
       }
+      const extracted = extractUrlsFromText(raw, 1);
+      if (extracted.length === 0) return;
+      const cleanUrl = extracted[0];
+
+      // 1. Pré-remplissage immédiat à partir de l'URL
       if (!titleInput.value.trim()) {
-        const extracted = extractUrlsFromText(raw, 1);
-        if (extracted.length > 0) {
-          titleInput.value = titleFromUrl(extracted[0]);
+        titleInput.value = titleFromUrl(cleanUrl);
+      }
+
+      // 2. Récupération de la vraie photo (et du vrai titre) via Microlink
+      try {
+        const res = await fetch(`https://api.microlink.io/?url=${encodeURIComponent(cleanUrl)}`);
+        if (!res.ok) return;
+        const json = await res.json();
+        const data = json?.data;
+        if (!data) return;
+
+        if (imageInput && !imageInput.value.trim() && data.image?.url) {
+          imageInput.value = data.image.url;
         }
+        if (data.title && (!titleInput.value.trim() || titleInput.value === titleFromUrl(cleanUrl))) {
+          titleInput.value = data.title.slice(0, 120);
+        }
+      } catch (err) {
+        console.warn("Récupération de l'aperçu impossible :", err);
       }
     };
     urlInput.addEventListener("change", handleUrlAutoFill);
