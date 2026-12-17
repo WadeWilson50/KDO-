@@ -848,6 +848,24 @@ async function deleteWishlistAction(wl) {
   showToast("Liste supprimée.");
 }
 
+async function renameWishlistAction(wl, newTitle) {
+  const cleanTitle = newTitle.trim().slice(0, 100);
+  if (!cleanTitle) throw new Error("Le nom de la liste ne peut pas être vide.");
+
+  const batch = writeBatch(state.db);
+  batch.update(doc(state.db, "wishlists", wl.id), {
+    title: cleanTitle,
+    updatedAt: serverTimestamp()
+  });
+  if (wl.shareCode) {
+    batch.update(doc(state.db, "invites", wl.shareCode), {
+      title: cleanTitle
+    });
+  }
+  await batch.commit();
+  showToast(`Liste renommée en « ${cleanTitle} » !`);
+}
+
 async function reserveGiftAction(wl, item, note) {
   const uid = state.user.uid;
   const actorName = (state.user.displayName || state.user.email?.split("@")[0] || "Un proche").slice(0, 80);
@@ -1061,6 +1079,36 @@ function openCreateWishlistModal() {
       ? `${urls.length} lien(s) détecté(s) pour création automatique`
       : "Aucun lien détecté";
   });
+}
+
+function openRenameWishlistModal(wl) {
+  openModal("Renommer la liste", `
+    <div class="field">
+      <label for="rwTitle">Nouveau nom de la liste</label>
+      <input id="rwTitle" class="input" maxlength="100" value="${escapeHtml(wl.title || "")}" placeholder="Ex: Noël 2026 — Maman" />
+    </div>
+  `, [
+    { label: "Annuler", className: "btn-outline", onClick: closeModal },
+    {
+      label: "Enregistrer",
+      className: "btn-primary",
+      onClick: async (el, btn) => {
+        const nextTitle = el.querySelector("#rwTitle").value.trim();
+        if (!nextTitle) {
+          showToast("Entrez un nom de liste.");
+          return;
+        }
+        btn.disabled = true;
+        try {
+          await renameWishlistAction(wl, nextTitle);
+          closeModal();
+        } catch (err) {
+          showToast(err?.message || "Erreur lors du renommage.");
+          btn.disabled = false;
+        }
+      }
+    }
+  ]);
 }
 
 function openJoinByCodeModal(prefill = "") {
@@ -1611,6 +1659,7 @@ function renderMyListTab(container) {
       <div class="row-wrap">
         <button id="myAddGiftBtn" class="btn btn-primary" type="button">+ Ajouter un cadeau</button>
         <button id="myBulkImportBtn" class="btn btn-tonal" type="button">🔗 Importer des liens</button>
+        <button id="myRenameListBtn" class="btn btn-outline" type="button">✏️ Renommer</button>
         <button id="myShareBtn" class="btn btn-outline" type="button">👥 Inviter (${escapeHtml(activeWl.shareCode)})</button>
         <button id="myDeleteListBtn" class="btn btn-danger" type="button">Supprimer la liste</button>
       </div>
@@ -1626,6 +1675,7 @@ function renderMyListTab(container) {
   container.querySelector("#myNewListBtn").addEventListener("click", openCreateWishlistModal);
   container.querySelector("#myAddGiftBtn").addEventListener("click", () => openGiftFormModal(activeWl, null));
   container.querySelector("#myBulkImportBtn").addEventListener("click", () => openBulkImportModal(activeWl));
+  container.querySelector("#myRenameListBtn").addEventListener("click", () => openRenameWishlistModal(activeWl));
   container.querySelector("#myShareBtn").addEventListener("click", () => openShareModal(activeWl));
   container.querySelector("#myDeleteListBtn").addEventListener("click", async () => {
     if (confirm(`Supprimer définitivement la liste « ${activeWl.title} » ?`)) {
