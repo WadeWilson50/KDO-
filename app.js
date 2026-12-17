@@ -583,34 +583,36 @@ async function createWishlistAction({ title, year, listType, eventMonth, eventDa
     createdAt: serverTimestamp()
   };
 
-  const batch = writeBatch(state.db);
-  batch.set(wlRef, wlPayload);
-  batch.set(invRef, invPayload);
+  // Étape 1 : créer d'abord la liste et le code d'invitation (évite MISSING PERMISSION sur les règles Firestore)
+  const initBatch = writeBatch(state.db);
+  initBatch.set(wlRef, wlPayload);
+  initBatch.set(invRef, invPayload);
+  await initBatch.commit();
 
-  // Import en masse des liens éventuels dans le même flux
+  // Étape 2 : ajouter les éventuels liens rapides maintenant que la liste existe
   const urls = extractUrlsFromText(rawLinksText, 25);
   const addedItemIds = [];
-  urls.forEach(url => {
-    const itemRef = doc(collection(state.db, "wishlists", wlRef.id, "items"));
-    addedItemIds.push(itemRef.id);
-    batch.set(itemRef, {
-      wishlistId: wlRef.id,
-      ownerId: uid,
-      memberUids: [],
-      title: titleFromUrl(url),
-      productUrl: url.slice(0, 1000),
-      priority: "STAR_3",
-      year,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp()
+  if (urls.length > 0) {
+    const itemsBatch = writeBatch(state.db);
+    urls.forEach(url => {
+      const itemRef = doc(collection(state.db, "wishlists", wlRef.id, "items"));
+      addedItemIds.push(itemRef.id);
+      itemsBatch.set(itemRef, {
+        wishlistId: wlRef.id,
+        ownerId: uid,
+        memberUids: [],
+        title: titleFromUrl(url),
+        productUrl: url.slice(0, 1000),
+        priority: "STAR_3",
+        year,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
     });
-  });
-
-  if (addedItemIds.length > 0) {
-    batch.update(wlRef, { itemIds: addedItemIds, updatedAt: serverTimestamp() });
+    itemsBatch.update(wlRef, { itemIds: addedItemIds, updatedAt: serverTimestamp() });
+    await itemsBatch.commit();
   }
 
-  await batch.commit();
   state.selectedMyWishlistId = wlRef.id;
   state.activeTab = "mylist";
   updateNavButtons();
@@ -619,6 +621,44 @@ async function createWishlistAction({ title, year, listType, eventMonth, eventDa
       ? `Liste « ${wlPayload.title} » créée avec ${addedItemIds.length} cadeau(x) !`
       : `Liste « ${wlPayload.title} » créée !`
   );
+}
+
+// Import en masse de liens dans une liste déjà existante
+async function bulkAddGiftsAction(wl, rawLinksText) {
+  const uid = state.user.uid;
+  const urls = extractUrlsFromText(rawLinksText, 25);
+  if (!urls.length) throw new Error("Aucun lien valide détecté.");
+  if ((wl.itemIds || []).length + urls.length > 100) {
+    throw new Error("Limite de 100 cadeaux atteinte pour cette liste.");
+  }
+
+  const safeMembers = (wl.memberUids || []).filter(m => m !== uid).slice(0, 25);
+  const batch = writeBatch(state.db);
+  const addedItemIds = [];
+
+  urls.forEach(url => {
+    const itemRef = doc(collection(state.db, "wishlists", wl.id, "items"));
+    addedItemIds.push(itemRef.id);
+    batch.set(itemRef, {
+      wishlistId: wl.id,
+      ownerId: uid,
+      memberUids: safeMembers,
+      title: titleFromUrl(url),
+      productUrl: url.slice(0, 1000),
+      priority: "STAR_3",
+      year: wl.year,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+  });
+
+  batch.update(doc(state.db, "wishlists", wl.id), {
+    itemIds: arrayUnion(...addedItemIds),
+    updatedAt: serverTimestamp()
+  });
+
+  await batch.commit();
+  showToast(`${addedItemIds.length} cadeau(x) importé(s) !`);
 }
 
 async function joinWishlistByCodeAction(rawCode) {
@@ -1097,6 +1137,64 @@ function openGiftFormModal(wl, existingItem = null) {
       }
     }
   ]);
+
+  // Auto-détection du lien et pré-remplissage du nom du cadeau
+  const body = document.getElementById("modalBody");
+  const urlInput = body.querySelector("#gfUrl");
+  const titleInput = body.querySelector("#gfTitle");
+  if (urlInput && titleInput) {
+    const handleUrlAutoFill = () => {
+      let raw = urlInput.value.trim();
+      if (!raw) return;
+      if (/^www\./i.test(raw)) {
+        raw = "https://" + raw;
+        urlInput.value = raw;
+      }
+      if (!titleInput.value.trim()) {
+        const extracted = extractUrlsFromText(raw, 1);
+        if (extracted.length > 0) {
+          titleInput.value = titleFromUrl(extracted[0]);
+        }
+      }
+    };
+    urlInput.addEventListener("change", handleUrlAutoFill);
+    urlInput.addEventListener("paste", () => setTimeout(handleUrlAutoFill, 50));
+  }
+}
+
+function openBulkImportModal(wl) {
+  openModal("Importer des liens", `
+    <div class="field">
+      <label for="bulkLinksInput">Collez vos liens (un par ligne)</label>
+      <textarea id="bulkLinksInput" class="textarea" rows="6" placeholder="Bronzer poudre Too Faced : https://www.sephora.fr/fr/p/800180.html&#10;Blush YSL : https://tinyurl.com/4cc5suc2"></textarea>
+      <small id="bulkLinksCount" style="color:var(--text-muted);">Aucun lien détecté</small>
+    </div>
+  `, [
+    { label: "Annuler", className: "btn-outline", onClick: closeModal },
+    {
+      label: "Importer",
+      className: "btn-primary",
+      onClick: async (el, btn) => {
+        const raw = el.querySelector("#bulkLinksInput").value;
+        btn.disabled = true;
+        try {
+          await bulkAddGiftsAction(wl, raw);
+          closeModal();
+        } catch (err) {
+          showToast(err?.message || "Erreur lors de l'import.");
+          btn.disabled = false;
+        }
+      }
+    }
+  ]);
+
+  const body = document.getElementById("modalBody");
+  body.querySelector("#bulkLinksInput").addEventListener("input", (e) => {
+    const urls = extractUrlsFromText(e.target.value, 25);
+    body.querySelector("#bulkLinksCount").textContent = urls.length
+      ? `${urls.length} lien(s) détecté(s) pour création automatique`
+      : "Aucun lien détecté";
+  });
 }
 
 function openShareModal(wl) {
@@ -1413,6 +1511,7 @@ function renderMyListTab(container) {
       </div>
       <div class="row-wrap">
         <button id="myAddGiftBtn" class="btn btn-primary" type="button">+ Ajouter un cadeau</button>
+        <button id="myBulkImportBtn" class="btn btn-tonal" type="button">🔗 Importer des liens</button>
         <button id="myShareBtn" class="btn btn-outline" type="button">👥 Inviter (${escapeHtml(activeWl.shareCode)})</button>
         <button id="myDeleteListBtn" class="btn btn-danger" type="button">Supprimer la liste</button>
       </div>
@@ -1427,6 +1526,7 @@ function renderMyListTab(container) {
 
   container.querySelector("#myNewListBtn").addEventListener("click", openCreateWishlistModal);
   container.querySelector("#myAddGiftBtn").addEventListener("click", () => openGiftFormModal(activeWl, null));
+  container.querySelector("#myBulkImportBtn").addEventListener("click", () => openBulkImportModal(activeWl));
   container.querySelector("#myShareBtn").addEventListener("click", () => openShareModal(activeWl));
   container.querySelector("#myDeleteListBtn").addEventListener("click", async () => {
     if (confirm(`Supprimer définitivement la liste « ${activeWl.title} » ?`)) {
