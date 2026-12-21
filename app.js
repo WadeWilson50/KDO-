@@ -186,7 +186,7 @@ function computeCleanupUnlockTriple(type, year, eventMonth, eventDay) {
   return { y: year + 1, m: 1, d: 4 };
 }
 
-function exportWishlistToPDF(wl, items, onlyAvailable) {
+function exportWishlistToPDF(wl, items, onlyAvailable, isOwnList = false) {
   const win = window.open("", "_blank");
   if (!win) {
     showToast("Autorisez les pop-ups pour ouvrir l'aperçu PDF.");
@@ -200,7 +200,7 @@ function exportWishlistToPDF(wl, items, onlyAvailable) {
     (isBirthday ? COVER_PRESETS[1] : COVER_PRESETS[0]);
   const headerBg = preset.gradient;
 
-  const filterLabel = onlyAvailable ? "Articles disponibles uniquement" : "Tous les articles";
+  const filterLabel = isOwnList ? "Ma liste personnelle" : (onlyAvailable ? "Articles disponibles uniquement" : "Tous les articles");
   const docTitle = `${wl.title || "Liste"} — ${wl.ownerName || "Proche"}${onlyAvailable ? " (Disponibles)" : ""}`;
   const totalBudget = items.reduce((acc, it) => acc + (Number(it.price) || 0), 0);
 
@@ -236,7 +236,7 @@ function exportWishlistToPDF(wl, items, onlyAvailable) {
           ${item.description ? `<div class="card-desc">${escapeHtml(item.description)}</div>` : ""}
           <div class="pills-row">
             <span class="pill stars" title="${escapeHtml(prio.label)}">${starsStr}</span>
-            <span class="pill status ${isReserved ? "reserved" : "available"}">${statusText}</span>
+            ${isOwnList ? "" : `<span class="pill status ${isReserved ? "reserved" : "available"}">${statusText}</span>`}
             ${metaPills.join("")}
             ${url ? `<a class="link-btn" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Voir le produit ↗</a>` : ""}
           </div>
@@ -477,7 +477,7 @@ function exportWishlistToPDF(wl, items, onlyAvailable) {
   win.document.close();
 }
 
-function openExportPdfSelectionModal(wl, items, onlyAvailable) {
+function openExportPdfSelectionModal(wl, items, onlyAvailable, isOwnList = false) {
   if (!items.length) {
     showToast("Aucun article à exporter pour ce filtre.");
     return;
@@ -530,7 +530,7 @@ function openExportPdfSelectionModal(wl, items, onlyAvailable) {
           return;
         }
         closeModal();
-        exportWishlistToPDF(wl, selectedItems, onlyAvailable);
+        exportWishlistToPDF(wl, selectedItems, onlyAvailable, isOwnList);
       }
     }
   ]);
@@ -2020,10 +2020,12 @@ function renderMyListTab(container) {
     </div>
 
     <div class="card ${type === "ANNIVERSAIRE" ? "card-anniversaire" : "card-noel"} stack">
-      <div class="cover-banner" style="${getCoverStyle(activeWl)}">
-        <div class="cover-banner-content">
-          <span class="occasion-badge ${type === "ANNIVERSAIRE" ? "anniversaire" : "noel"}">${escapeHtml(getOccasionLabel(activeWl))}</span>
-          <h1 style="margin:6px 0 0;font-size:1.5rem;">${escapeHtml(activeWl.title)}</h1>
+      <div class="cover-banner" style="${getCoverStyle(activeWl)};position:relative;overflow:hidden;border-radius:16px;padding:20px 22px;min-height:112px;display:flex;align-items:flex-end;">
+        <div style="position:absolute;inset:0;background:linear-gradient(180deg, rgba(15,23,42,0.08) 0%, rgba(15,23,42,0.62) 100%);pointer-events:none;"></div>
+        <div style="position:absolute;right:14px;top:8px;font-size:4.2rem;opacity:0.18;pointer-events:none;line-height:1;user-select:none;">${type === "ANNIVERSAIRE" ? "🎂" : "🎄"}</div>
+        <div class="cover-banner-content" style="position:relative;z-index:1;">
+          <span class="occasion-badge ${type === "ANNIVERSAIRE" ? "anniversaire" : "noel"}" style="display:inline-flex;align-items:center;gap:5px;padding:4px 11px;border-radius:999px;font-weight:700;font-size:0.78rem;letter-spacing:0.02em;box-shadow:0 2px 8px rgba(0,0,0,0.25);">${type === "ANNIVERSAIRE" ? "🎂" : "❄️"} ${escapeHtml(getOccasionLabel(activeWl))}</span>
+          <h1 style="margin:8px 0 0;font-size:1.5rem;font-weight:800;color:#fff;text-shadow:0 2px 6px rgba(0,0,0,0.35);">${escapeHtml(activeWl.title)}</h1>
         </div>
       </div>
       <div style="color:var(--text-muted);font-size:0.9rem;">
@@ -2034,6 +2036,7 @@ function renderMyListTab(container) {
         <button id="myBulkImportBtn" class="btn btn-tonal" type="button">🔗 Importer des liens</button>
         <button id="myRenameListBtn" class="btn btn-outline" type="button">✏️ Renommer</button>
         <button id="myShareBtn" class="btn btn-outline" type="button">👥 Inviter (${escapeHtml(activeWl.shareCode)})</button>
+        <button id="myExportPdfBtn" class="btn btn-outline" type="button">📄 Export PDF</button>
         <button id="myDeleteListBtn" class="btn btn-danger" type="button">Supprimer la liste</button>
       </div>
     </div>
@@ -2050,6 +2053,9 @@ function renderMyListTab(container) {
   container.querySelector("#myBulkImportBtn").addEventListener("click", () => openBulkImportModal(activeWl));
   container.querySelector("#myRenameListBtn").addEventListener("click", () => openRenameWishlistModal(activeWl));
   container.querySelector("#myShareBtn").addEventListener("click", () => openShareModal(activeWl));
+  container.querySelector("#myExportPdfBtn").addEventListener("click", () => {
+    openExportPdfSelectionModal(activeWl, state.myItems, false, true);
+  });
   container.querySelector("#myDeleteListBtn").addEventListener("click", async () => {
     if (confirm(`Supprimer définitivement la liste « ${activeWl.title} » ?`)) {
       await deleteWishlistAction(activeWl);
@@ -2092,10 +2098,12 @@ function renderSharedTab(container) {
         <button id="backSharedBtn" class="btn btn-outline" type="button">← Toutes les listes partagées</button>
       </div>
       <div class="card ${type === "ANNIVERSAIRE" ? "card-anniversaire" : "card-noel"} stack">
-        <div class="cover-banner" style="${getCoverStyle(selected)}">
-          <div class="cover-banner-content">
-            <span class="occasion-badge ${type === "ANNIVERSAIRE" ? "anniversaire" : "noel"}">${escapeHtml(getOccasionLabel(selected))}</span>
-            <h1 style="margin:6px 0 0;font-size:1.45rem;">${escapeHtml(selected.title)} — ${escapeHtml(selected.ownerName)}</h1>
+        <div class="cover-banner" style="${getCoverStyle(selected)};position:relative;overflow:hidden;border-radius:16px;padding:20px 22px;min-height:112px;display:flex;align-items:flex-end;">
+          <div style="position:absolute;inset:0;background:linear-gradient(180deg, rgba(15,23,42,0.08) 0%, rgba(15,23,42,0.62) 100%);pointer-events:none;"></div>
+          <div style="position:absolute;right:14px;top:8px;font-size:4.2rem;opacity:0.18;pointer-events:none;line-height:1;user-select:none;">${type === "ANNIVERSAIRE" ? "🎂" : "🎄"}</div>
+          <div class="cover-banner-content" style="position:relative;z-index:1;">
+            <span class="occasion-badge ${type === "ANNIVERSAIRE" ? "anniversaire" : "noel"}" style="display:inline-flex;align-items:center;gap:5px;padding:4px 11px;border-radius:999px;font-weight:700;font-size:0.78rem;letter-spacing:0.02em;box-shadow:0 2px 8px rgba(0,0,0,0.25);">${type === "ANNIVERSAIRE" ? "🎂" : "❄️"} ${escapeHtml(getOccasionLabel(selected))}</span>
+            <h1 style="margin:8px 0 0;font-size:1.45rem;font-weight:800;color:#fff;text-shadow:0 2px 6px rgba(0,0,0,0.35);">${escapeHtml(selected.title)} — ${escapeHtml(selected.ownerName)}</h1>
           </div>
         </div>
         <div class="secret-banner">🤫 Les réservations sont secrètes : ${escapeHtml(selected.ownerName)} ne les voit jamais.</div>
