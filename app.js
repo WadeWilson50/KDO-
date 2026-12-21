@@ -193,33 +193,55 @@ function exportWishlistToPDF(wl, items, onlyAvailable) {
     return;
   }
 
+  const isBirthday = getOccasionType(wl) === "ANNIVERSAIRE";
+  const accentColor = isBirthday ? "#b45309" : "#8e1537";
+  const accentSoft = isBirthday ? "#fef3c7" : "#ffe4e6";
+  const preset = COVER_PRESETS.find(p => p.key === wl?.coverImageKey) ||
+    (isBirthday ? COVER_PRESETS[1] : COVER_PRESETS[0]);
+  const headerBg = preset.gradient;
+
   const filterLabel = onlyAvailable ? "Articles disponibles uniquement" : "Tous les articles";
   const docTitle = `${wl.title || "Liste"} — ${wl.ownerName || "Proche"}${onlyAvailable ? " (Disponibles)" : ""}`;
   const totalBudget = items.reduce((acc, it) => acc + (Number(it.price) || 0), 0);
 
-  const rows = items.map(item => {
+  const cardsHtml = items.map(item => {
     const prio = PRIORITY_MAP[item.priority] || PRIORITY_MAP.STAR_3;
+    const starsStr = "★".repeat(prio.stars) + "☆".repeat(Math.max(0, 5 - prio.stars));
     const url = safeHttpUrl(item.productUrl);
-    const metaParts = [];
-    if (item.size) metaParts.push(`Taille : ${escapeHtml(item.size)}`);
-    if (item.color) metaParts.push(`Couleur : ${escapeHtml(item.color)}`);
+    const imgUrl = safeHttpUrl(item.imageUrl);
     const res = state.sharedReservations[item.id];
-    const statusText = res
+    const isReserved = Boolean(res);
+    const statusText = isReserved
       ? `Réservé (${escapeHtml(res.reservedByUid === state.user?.uid ? "vous" : res.reservedByName)})`
       : "Disponible";
 
+    const metaPills = [];
+    if (item.size) metaPills.push(`<span class="pill">Taille : ${escapeHtml(item.size)}</span>`);
+    if (item.color) metaPills.push(`<span class="pill">Couleur : ${escapeHtml(item.color)}</span>`);
+
     return `
-      <tr>
-        <td>
-          <strong>${escapeHtml(item.title || "Sans nom")}</strong>
-          ${item.description ? `<div class="muted">${escapeHtml(item.description)}</div>` : ""}
-          ${metaParts.length ? `<div class="muted">${metaParts.join(" • ")}</div>` : ""}
-        </td>
-        <td class="nowrap">${item.price !== undefined && item.price !== null ? escapeHtml(formatPrice(item.price)) : "—"}</td>
-        <td class="nowrap">${escapeHtml(prio.label)}</td>
-        <td class="nowrap">${statusText}</td>
-        <td>${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Ouvrir le lien ↗</a>` : "—"}</td>
-      </tr>
+      <div class="gift-card">
+        <div class="thumb-wrap">
+          ${imgUrl
+            ? `<img class="thumb" src="${escapeHtml(imgUrl)}" alt="" />`
+            : `<div class="thumb placeholder">${isBirthday ? "🎂" : "🎁"}</div>`}
+        </div>
+        <div class="card-body">
+          <div class="card-top">
+            <div class="card-title">${escapeHtml(item.title || "Sans nom")}</div>
+            ${item.price !== undefined && item.price !== null
+              ? `<div class="price-badge">${escapeHtml(formatPrice(item.price))}</div>`
+              : ""}
+          </div>
+          ${item.description ? `<div class="card-desc">${escapeHtml(item.description)}</div>` : ""}
+          <div class="pills-row">
+            <span class="pill stars" title="${escapeHtml(prio.label)}">${starsStr}</span>
+            <span class="pill status ${isReserved ? "reserved" : "available"}">${statusText}</span>
+            ${metaPills.join("")}
+            ${url ? `<a class="link-btn" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Voir le produit ↗</a>` : ""}
+          </div>
+        </div>
+      </div>
     `;
   }).join("");
 
@@ -229,47 +251,225 @@ function exportWishlistToPDF(wl, items, onlyAvailable) {
   <meta charset="UTF-8" />
   <title>${escapeHtml(docTitle)}</title>
   <style>
-    body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #111827; padding: 32px; margin: 0; }
-    h1 { margin: 0 0 6px; font-size: 24px; }
-    .subtitle { color: #4b5563; font-size: 13px; margin-bottom: 20px; }
-    .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; background: #eef2ff; color: #3730a3; font-weight: 600; font-size: 12px; margin-right: 8px; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th { text-align: left; padding: 10px 8px; border-bottom: 2px solid #111827; background: #f9fafb; font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
-    td { padding: 10px 8px; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
-    .muted { color: #6b7280; font-size: 12px; margin-top: 3px; }
-    .nowrap { white-space: nowrap; }
-    a { color: #2563eb; text-decoration: none; }
-    .empty { text-align: center; color: #6b7280; padding: 28px; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: #0f172a;
+      background: #f8fafc;
+      margin: 0;
+      padding: 24px;
+    }
+    .sheet {
+      max-width: 820px;
+      margin: 0 auto;
+    }
+    .hero {
+      background: ${headerBg};
+      color: #ffffff;
+      border-radius: 18px;
+      padding: 24px 28px;
+      margin-bottom: 18px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+    }
+    .hero-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .occasion-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.22);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+    .filter-pill {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.25);
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .hero h1 {
+      margin: 0;
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+    .hero-stats {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid rgba(255, 255, 255, 0.24);
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .cards {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .gift-card {
+      display: flex;
+      gap: 14px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 12px 14px;
+      align-items: flex-start;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .thumb-wrap {
+      flex-shrink: 0;
+      width: 68px;
+      height: 68px;
+      border-radius: 10px;
+      overflow: hidden;
+      background: ${accentSoft};
+      border: 1px solid #e2e8f0;
+    }
+    .thumb {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .thumb.placeholder {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 26px;
+    }
+    .card-body {
+      flex: 1;
+      min-width: 0;
+    }
+    .card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .card-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: #0f172a;
+      line-height: 1.3;
+    }
+    .price-badge {
+      flex-shrink: 0;
+      background: ${accentSoft};
+      color: ${accentColor};
+      font-weight: 800;
+      font-size: 13px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .card-desc {
+      margin-top: 4px;
+      font-size: 12px;
+      color: #475569;
+      line-height: 1.4;
+    }
+    .pills-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .pill {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: #f1f5f9;
+      color: #334155;
+    }
+    .pill.stars {
+      background: #fef9c3;
+      color: #a16207;
+      letter-spacing: 0.04em;
+    }
+    .pill.status.available {
+      background: #dcfce7;
+      color: #166534;
+    }
+    .pill.status.reserved {
+      background: #fee2e2;
+      color: #991b1b;
+    }
+    .link-btn {
+      display: inline-block;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      text-decoration: none;
+      background: #e0e7ff;
+      color: #3730a3;
+    }
+    .empty {
+      text-align: center;
+      color: #64748b;
+      background: #ffffff;
+      border: 1px dashed #cbd5e1;
+      border-radius: 14px;
+      padding: 32px;
+      font-size: 14px;
+    }
+    .footer {
+      margin-top: 20px;
+      text-align: center;
+      font-size: 11px;
+      color: #94a3b8;
+    }
     @media print {
-      body { padding: 0; }
-      @page { margin: 14mm; }
+      body { background: #ffffff; padding: 0; }
+      .hero { box-shadow: none; }
+      @page { margin: 12mm; }
     }
   </style>
 </head>
 <body>
-  <h1>🎁 ${escapeHtml(wl.title)} — ${escapeHtml(wl.ownerName)}</h1>
-  <div class="subtitle">
-    <span class="badge">${escapeHtml(getOccasionLabel(wl))}</span>
-    <span class="badge">${escapeHtml(filterLabel)}</span>
-    ${items.length} article(s)${totalBudget > 0 ? ` • Total estimé : ${escapeHtml(formatPrice(totalBudget))}` : ""} • Généré le ${new Date().toLocaleDateString("fr-FR")}
+  <div class="sheet">
+    <div class="hero">
+      <div class="hero-top">
+        <span class="occasion-pill">${isBirthday ? "🎂" : "🎄"} ${escapeHtml(getOccasionLabel(wl))}</span>
+        <span class="filter-pill">${escapeHtml(filterLabel)}</span>
+      </div>
+      <h1>${escapeHtml(wl.title)} — ${escapeHtml(wl.ownerName)}</h1>
+      <div class="hero-stats">
+        <span>🎁 ${items.length} article(s)</span>
+        ${totalBudget > 0 ? `<span>💶 Total estimé : ${escapeHtml(formatPrice(totalBudget))}</span>` : ""}
+        <span>📅 ${new Date().toLocaleDateString("fr-FR")}</span>
+      </div>
+    </div>
+
+    <div class="cards">
+      ${cardsHtml || `<div class="empty">Aucun article à afficher pour ce filtre.</div>`}
+    </div>
+
+    <div class="footer">
+      Généré depuis KDO+ • Liste partagée avec la famille
+    </div>
   </div>
-  <table>
-    <thead>
-      <tr>
-        <th>Article</th>
-        <th>Prix</th>
-        <th>Envie</th>
-        <th>Statut</th>
-        <th>Lien</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${rows || `<tr><td colspan="5" class="empty">Aucun article à afficher pour ce filtre.</td></tr>`}
-    </tbody>
-  </table>
   <script>
     window.addEventListener("load", () => {
-      setTimeout(() => window.print(), 200);
+      setTimeout(() => window.print(), 250);
     });
   </script>
 </body>
