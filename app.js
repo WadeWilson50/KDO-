@@ -277,6 +277,86 @@ function exportWishlistToPDF(wl, items, onlyAvailable) {
   win.document.close();
 }
 
+function openExportPdfSelectionModal(wl, items, onlyAvailable) {
+  if (!items.length) {
+    showToast("Aucun article à exporter pour ce filtre.");
+    return;
+  }
+
+  const listHtml = items.map(item => {
+    const priceLabel = (item.price !== undefined && item.price !== null) ? escapeHtml(formatPrice(item.price)) : "Sans prix";
+    const prio = PRIORITY_MAP[item.priority] || PRIORITY_MAP.STAR_3;
+    return `
+      <label style="display:flex;align-items:flex-start;gap:10px;padding:10px;border:1px solid var(--border, #334155);border-radius:10px;cursor:pointer;">
+        <input type="checkbox" class="pdf-item-checkbox" value="${escapeHtml(item.id)}" data-price="${Number(item.price) || 0}" checked style="margin-top:3px;width:18px;height:18px;cursor:pointer;" />
+        <div style="flex:1;min-width:0;">
+          <div style="font-weight:700;">${escapeHtml(item.title || "Sans nom")}</div>
+          <div style="font-size:0.84rem;color:var(--text-muted);margin-top:2px;">
+            ${priceLabel} • ${escapeHtml(prio.label)}
+          </div>
+        </div>
+      </label>
+    `;
+  }).join("");
+
+  openModal("Sélectionner les articles pour le PDF", `
+    <div class="stack" style="gap:10px;">
+      <p style="margin:0;color:var(--text-muted);font-size:0.9rem;">
+        Décochez les articles que vous ne souhaitez pas inclure dans le PDF (par exemple les produits trop chers).
+      </p>
+      <div class="row-wrap" style="justify-content:space-between;align-items:center;">
+        <div id="pdfSelectionSummary" style="font-size:0.88rem;font-weight:600;"></div>
+        <div class="row-wrap" style="gap:6px;">
+          <button id="pdfSelectAllBtn" class="btn btn-outline" type="button" style="min-height:36px;padding:4px 10px;font-size:0.82rem;">Tout cocher</button>
+          <button id="pdfDeselectAllBtn" class="btn btn-outline" type="button" style="min-height:36px;padding:4px 10px;font-size:0.82rem;">Tout décocher</button>
+        </div>
+      </div>
+      <div class="stack" style="gap:8px;max-height:50vh;overflow-y:auto;">
+        ${listHtml}
+      </div>
+    </div>
+  `, [
+    { label: "Annuler", className: "btn-outline", onClick: closeModal },
+    {
+      label: "📄 Générer le PDF",
+      className: "btn-primary",
+      onClick: (el) => {
+        const checkedIds = new Set(
+          Array.from(el.querySelectorAll(".pdf-item-checkbox:checked")).map(cb => cb.value)
+        );
+        const selectedItems = items.filter(it => checkedIds.has(it.id));
+        if (!selectedItems.length) {
+          showToast("Cochez au moins un article pour générer le PDF.");
+          return;
+        }
+        closeModal();
+        exportWishlistToPDF(wl, selectedItems, onlyAvailable);
+      }
+    }
+  ]);
+
+  const body = document.getElementById("modalBody");
+  const summaryEl = body.querySelector("#pdfSelectionSummary");
+  const checkboxes = Array.from(body.querySelectorAll(".pdf-item-checkbox"));
+
+  const updateSummary = () => {
+    const checked = checkboxes.filter(cb => cb.checked);
+    const total = checked.reduce((acc, cb) => acc + (parseFloat(cb.dataset.price) || 0), 0);
+    summaryEl.textContent = `${checked.length} / ${checkboxes.length} sélectionné(s)${total > 0 ? ` • Total : ${formatPrice(total)}` : ""}`;
+  };
+
+  checkboxes.forEach(cb => cb.addEventListener("change", updateSummary));
+  body.querySelector("#pdfSelectAllBtn").addEventListener("click", () => {
+    checkboxes.forEach(cb => { cb.checked = true; });
+    updateSummary();
+  });
+  body.querySelector("#pdfDeselectAllBtn").addEventListener("click", () => {
+    checkboxes.forEach(cb => { cb.checked = false; });
+    updateSummary();
+  });
+  updateSummary();
+}
+
 let toastTimer = null;
 function showToast(msg) {
   const el = document.getElementById("toast");
@@ -1851,7 +1931,7 @@ function renderSharedTab(container) {
       renderActiveTab();
     });
     container.querySelector("#exportSharedPdfBtn").addEventListener("click", () => {
-      exportWishlistToPDF(selected, displayedItems, state.sharedAvailableOnly);
+      openExportPdfSelectionModal(selected, displayedItems, state.sharedAvailableOnly);
     });
     container.querySelectorAll("[data-reserve-item]").forEach(btn => {
       btn.addEventListener("click", () => {
