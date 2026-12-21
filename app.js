@@ -59,6 +59,7 @@ const state = {
   activeTab: "home",
   homeFilter: "ALL", // ALL | NOEL | ANNIVERSAIRE
   sharedFilter: "ALL",
+  sharedAvailableOnly: false,
   selectedMyWishlistId: null,
   selectedSharedWishlistId: null,
   myWishlists: [],
@@ -183,6 +184,97 @@ function computeCleanupUnlockTriple(type, year, eventMonth, eventDay) {
     return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate() };
   }
   return { y: year + 1, m: 1, d: 4 };
+}
+
+function exportWishlistToPDF(wl, items, onlyAvailable) {
+  const win = window.open("", "_blank");
+  if (!win) {
+    showToast("Autorisez les pop-ups pour ouvrir l'aperçu PDF.");
+    return;
+  }
+
+  const filterLabel = onlyAvailable ? "Articles disponibles uniquement" : "Tous les articles";
+  const docTitle = `${wl.title || "Liste"} — ${wl.ownerName || "Proche"}${onlyAvailable ? " (Disponibles)" : ""}`;
+  const totalBudget = items.reduce((acc, it) => acc + (Number(it.price) || 0), 0);
+
+  const rows = items.map(item => {
+    const prio = PRIORITY_MAP[item.priority] || PRIORITY_MAP.STAR_3;
+    const url = safeHttpUrl(item.productUrl);
+    const metaParts = [];
+    if (item.size) metaParts.push(`Taille : ${escapeHtml(item.size)}`);
+    if (item.color) metaParts.push(`Couleur : ${escapeHtml(item.color)}`);
+    const res = state.sharedReservations[item.id];
+    const statusText = res
+      ? `Réservé (${escapeHtml(res.reservedByUid === state.user?.uid ? "vous" : res.reservedByName)})`
+      : "Disponible";
+
+    return `
+      <tr>
+        <td>
+          <strong>${escapeHtml(item.title || "Sans nom")}</strong>
+          ${item.description ? `<div class="muted">${escapeHtml(item.description)}</div>` : ""}
+          ${metaParts.length ? `<div class="muted">${metaParts.join(" • ")}</div>` : ""}
+        </td>
+        <td class="nowrap">${item.price !== undefined && item.price !== null ? escapeHtml(formatPrice(item.price)) : "—"}</td>
+        <td class="nowrap">${escapeHtml(prio.label)}</td>
+        <td class="nowrap">${statusText}</td>
+        <td>${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Ouvrir le lien ↗</a>` : "—"}</td>
+      </tr>
+    `;
+  }).join("");
+
+  win.document.write(`<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtml(docTitle)}</title>
+  <style>
+    body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #111827; padding: 32px; margin: 0; }
+    h1 { margin: 0 0 6px; font-size: 24px; }
+    .subtitle { color: #4b5563; font-size: 13px; margin-bottom: 20px; }
+    .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; background: #eef2ff; color: #3730a3; font-weight: 600; font-size: 12px; margin-right: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { text-align: left; padding: 10px 8px; border-bottom: 2px solid #111827; background: #f9fafb; font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
+    td { padding: 10px 8px; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+    .muted { color: #6b7280; font-size: 12px; margin-top: 3px; }
+    .nowrap { white-space: nowrap; }
+    a { color: #2563eb; text-decoration: none; }
+    .empty { text-align: center; color: #6b7280; padding: 28px; }
+    @media print {
+      body { padding: 0; }
+      @page { margin: 14mm; }
+    }
+  </style>
+</head>
+<body>
+  <h1>🎁 ${escapeHtml(wl.title)} — ${escapeHtml(wl.ownerName)}</h1>
+  <div class="subtitle">
+    <span class="badge">${escapeHtml(getOccasionLabel(wl))}</span>
+    <span class="badge">${escapeHtml(filterLabel)}</span>
+    ${items.length} article(s)${totalBudget > 0 ? ` • Total estimé : ${escapeHtml(formatPrice(totalBudget))}` : ""} • Généré le ${new Date().toLocaleDateString("fr-FR")}
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>Article</th>
+        <th>Prix</th>
+        <th>Envie</th>
+        <th>Statut</th>
+        <th>Lien</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${rows || `<tr><td colspan="5" class="empty">Aucun article à afficher pour ce filtre.</td></tr>`}
+    </tbody>
+  </table>
+  <script>
+    window.addEventListener("load", () => {
+      setTimeout(() => window.print(), 200);
+    });
+  </script>
+</body>
+</html>`);
+  win.document.close();
 }
 
 let toastTimer = null;
@@ -426,6 +518,7 @@ function clearAllListeners() {
   state.myItems = [];
   state.sharedItems = [];
   state.sharedReservations = {};
+  state.sharedAvailableOnly = false;
 }
 
 function startCoreListeners(user) {
@@ -464,6 +557,7 @@ function startCoreListeners(user) {
       .sort((a, b) => (b.year || 0) - (a.year || 0) || (a.ownerName || "").localeCompare(b.ownerName || ""));
     if (state.selectedSharedWishlistId && !state.sharedWishlists.some(w => w.id === state.selectedSharedWishlistId)) {
       state.selectedSharedWishlistId = null;
+      state.sharedAvailableOnly = false;
     }
     subscribeSharedDetail();
     renderActiveTab();
@@ -611,13 +705,13 @@ async function createWishlistAction({ title, year, listType, eventMonth, eventDa
     createdAt: serverTimestamp()
   };
 
-  // Étape 1 : créer d'abord la liste et le code d'invitation (évite MISSING PERMISSION sur les règles Firestore)
+  // Étape 1 : créer d'abord la liste et le code d'invitation
   const initBatch = writeBatch(state.db);
   initBatch.set(wlRef, wlPayload);
   initBatch.set(invRef, invPayload);
   await initBatch.commit();
 
-  // Étape 2 : ajouter les éventuels liens rapides maintenant que la liste existe
+  // Étape 2 : ajouter les éventuels liens rapides
   const urls = extractUrlsFromText(rawLinksText, 25);
   const addedItemIds = [];
   if (urls.length > 0) {
@@ -651,7 +745,6 @@ async function createWishlistAction({ title, year, listType, eventMonth, eventDa
   );
 }
 
-// Import en masse de liens dans une liste déjà existante
 async function bulkAddGiftsAction(wl, rawLinksText) {
   const uid = state.user.uid;
   const urls = extractUrlsFromText(rawLinksText, 25);
@@ -731,6 +824,7 @@ async function joinWishlistByCodeAction(rawCode) {
   }
   await syncMemberOnItemsAndReservations(wl, uid);
   state.selectedSharedWishlistId = wl.id;
+  state.sharedAvailableOnly = false;
   state.activeTab = "shared";
   updateNavButtons();
   subscribeSharedDetail();
@@ -747,6 +841,7 @@ async function acceptEmailInviteAction(wl) {
   });
   await syncMemberOnItemsAndReservations(wl, uid);
   state.selectedSharedWishlistId = wl.id;
+  state.sharedAvailableOnly = false;
   state.activeTab = "shared";
   updateNavButtons();
   subscribeSharedDetail();
@@ -1254,12 +1349,10 @@ function openGiftFormModal(wl, existingItem = null, prefill = null) {
       if (extracted.length === 0) return;
       const cleanUrl = extracted[0];
 
-      // 1. Pré-remplissage immédiat à partir de l'URL
       if (!titleInput.value.trim()) {
         titleInput.value = titleFromUrl(cleanUrl);
       }
 
-      // 2. Récupération de la vraie photo (et du vrai titre) via Microlink
       let foundImage = false;
       try {
         const res = await fetch(`https://api.microlink.io/?url=${encodeURIComponent(cleanUrl)}`);
@@ -1280,7 +1373,6 @@ function openGiftFormModal(wl, existingItem = null, prefill = null) {
         console.warn("Récupération via Microlink impossible :", err);
       }
 
-      // 3. Solution de secours (AllOrigins) pour lire directement les balises og:image / og:title
       if (!foundImage && imageInput && !imageInput.value.trim()) {
         try {
           const proxyRes = await fetch(`https://api.allorigins.win/get?url=${encodeURIComponent(cleanUrl)}`);
@@ -1602,6 +1694,7 @@ function renderHomeTab(container) {
   container.querySelectorAll("[data-open-shared]").forEach(el => {
     el.addEventListener("click", () => {
       state.selectedSharedWishlistId = el.dataset.openShared;
+      state.sharedAvailableOnly = false;
       state.activeTab = "shared";
       updateNavButtons();
       subscribeSharedDetail();
@@ -1709,8 +1802,13 @@ function renderSharedTab(container) {
   const selected = state.sharedWishlists.find(w => w.id === state.selectedSharedWishlistId) || null;
   if (selected) {
     const type = getOccasionType(selected);
+    const availableCount = state.sharedItems.filter(item => !state.sharedReservations[item.id]).length;
+    const displayedItems = state.sharedAvailableOnly
+      ? state.sharedItems.filter(item => !state.sharedReservations[item.id])
+      : state.sharedItems;
+
     container.innerHTML = `
-      <div class="row-wrap">
+      <div class="row-wrap" style="justify-content:space-between;">
         <button id="backSharedBtn" class="btn btn-outline" type="button">← Toutes les listes partagées</button>
       </div>
       <div class="card ${type === "ANNIVERSAIRE" ? "card-anniversaire" : "card-noel"} stack">
@@ -1721,17 +1819,39 @@ function renderSharedTab(container) {
           </div>
         </div>
         <div class="secret-banner">🤫 Les réservations sont secrètes : ${escapeHtml(selected.ownerName)} ne les voit jamais.</div>
+        <div class="row-wrap" style="justify-content:space-between;align-items:center;">
+          <div style="font-size:0.9rem;color:var(--text-muted);">
+            ${displayedItems.length} / ${state.sharedItems.length} article(s) affiché(s) • <strong>${availableCount}</strong> disponible(s)
+          </div>
+          <div class="row-wrap">
+            <button id="toggleAvailableBtn" class="btn ${state.sharedAvailableOnly ? "btn-primary" : "btn-tonal"}" type="button">
+              ${state.sharedAvailableOnly ? "👁️ Tout afficher" : `✨ Disponibles uniquement (${availableCount})`}
+            </button>
+            <button id="exportSharedPdfBtn" class="btn btn-outline" type="button">
+              📄 Export PDF${state.sharedAvailableOnly ? " (dispo)" : ""}
+            </button>
+          </div>
+        </div>
       </div>
       <div class="stack">
-        ${state.sharedItems.length
-          ? state.sharedItems.map(item => renderGiftCard(item, { isMine: false, wl: selected, reservation: state.sharedReservations[item.id] })).join("")
-          : `<div class="card" style="color:var(--text-muted);">Aucun cadeau dans cette liste pour le moment.</div>`}
+        ${displayedItems.length
+          ? displayedItems.map(item => renderGiftCard(item, { isMine: false, wl: selected, reservation: state.sharedReservations[item.id] })).join("")
+          : `<div class="card" style="text-align:center;color:var(--text-muted);">${state.sharedAvailableOnly ? "Tous les articles de cette liste sont déjà réservés !" : "Aucun cadeau dans cette liste pour le moment."}</div>`}
       </div>
     `;
+
     container.querySelector("#backSharedBtn").addEventListener("click", () => {
       state.selectedSharedWishlistId = null;
+      state.sharedAvailableOnly = false;
       subscribeSharedDetail();
       renderActiveTab();
+    });
+    container.querySelector("#toggleAvailableBtn").addEventListener("click", () => {
+      state.sharedAvailableOnly = !state.sharedAvailableOnly;
+      renderActiveTab();
+    });
+    container.querySelector("#exportSharedPdfBtn").addEventListener("click", () => {
+      exportWishlistToPDF(selected, displayedItems, state.sharedAvailableOnly);
     });
     container.querySelectorAll("[data-reserve-item]").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -1778,6 +1898,7 @@ function renderSharedTab(container) {
   container.querySelectorAll("[data-open-shared]").forEach(el => {
     el.addEventListener("click", () => {
       state.selectedSharedWishlistId = el.dataset.openShared;
+      state.sharedAvailableOnly = false;
       subscribeSharedDetail();
       renderActiveTab();
     });
