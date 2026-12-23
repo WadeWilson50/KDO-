@@ -28,6 +28,7 @@ import {
 const COVER_PRESETS = [
   { key: "cadeaux", label: "Cadeaux & Rubans", gradient: "linear-gradient(135deg, #8e1537, #d93855)" },
   { key: "anniversaire", label: "Anniversaire", gradient: "linear-gradient(135deg, #b45309, #f59e0b)" },
+  { key: "envies", label: "Mes envies", gradient: "linear-gradient(135deg, #0f766e, #14b8a6)" },
   { key: "sapin", label: "Chalet & Sapin", gradient: "linear-gradient(135deg, #0f4c3a, #2d8a68)" },
   { key: "etoiles", label: "Nuit Étoilée", gradient: "linear-gradient(135deg, #1e295b, #4f46e5)" },
   { key: "carnet", label: "Carnet d'Hiver", gradient: "linear-gradient(135deg, #334155, #64748b)" },
@@ -162,12 +163,16 @@ function formatPrice(val) {
 }
 
 function getOccasionType(wl) {
-  return String(wl?.listType || "NOEL").toUpperCase() === "ANNIVERSAIRE" ? "ANNIVERSAIRE" : "NOEL";
+  const raw = String(wl?.listType || "NOEL").trim().toUpperCase();
+  if (raw === "ANNIVERSAIRE") return "ANNIVERSAIRE";
+  if (raw === "ENVIES" || raw === "MES_ENVIES") return "ENVIES";
+  return "NOEL";
 }
 
 function getOccasionLabel(wl) {
   const t = getOccasionType(wl);
   if (t === "NOEL") return `Noël ${wl.year || 2026}`;
+  if (t === "ENVIES") return `Mes envies • ${wl.year || 2026}`;
   if (wl.eventDay && wl.eventMonth) {
     const dd = String(wl.eventDay).padStart(2, "0");
     const mm = String(wl.eventMonth).padStart(2, "0");
@@ -176,11 +181,18 @@ function getOccasionLabel(wl) {
   return `Anniversaire ${wl.year || 2026}`;
 }
 
+function getOccasionIcon(type) {
+  if (type === "ANNIVERSAIRE") return "🎂";
+  if (type === "ENVIES") return "✨";
+  return "🎄";
+}
+
 const COVER_IMAGE_MAP = {
   cadeaux: "./covers/img_hero_christmas.jpg",
   sapin: "./covers/img_cover_pine_cabin.jpg",
   etoiles: "./covers/img_cover_golden_stars.jpg",
-  carnet: "./covers/img_empty_wishlist.jpg"
+  carnet: "./covers/img_empty_wishlist.jpg",
+  envies: "./covers/img_cover_envies.jpg"
 };
 
 function getCoverStyle(wl) {
@@ -1511,6 +1523,7 @@ function openEditWishlistModal(wl) {
       <div class="chip-row" id="editTypeChips">
         <button type="button" class="chip ${listType === "NOEL" ? "active-noel" : ""}" data-type="NOEL">🎄 Noël</button>
         <button type="button" class="chip ${listType === "ANNIVERSAIRE" ? "active-anniversaire" : ""}" data-type="ANNIVERSAIRE">🎂 Anniversaire</button>
+        <button type="button" class="chip ${listType === "ENVIES" ? "active-all" : ""}" data-type="ENVIES">✨ Mes envies</button>
       </div>
     </div>
     <div class="field">
@@ -1705,6 +1718,7 @@ function openCreateWishlistModal() {
       <div class="chip-row" id="createTypeChips">
         <button type="button" class="chip active-noel" data-type="NOEL">🎄 Noël</button>
         <button type="button" class="chip" data-type="ANNIVERSAIRE">🎂 Anniversaire</button>
+        <button type="button" class="chip" data-type="ENVIES">✨ Mes envies</button>
       </div>
     </div>
     <div class="field">
@@ -2219,10 +2233,11 @@ function renderFilterChips(activeFilter, lists, onSelectPrefix) {
   const allCount = lists.length;
   const noelCount = lists.filter(w => getOccasionType(w) === "NOEL").length;
   const bdayCount = lists.filter(w => getOccasionType(w) === "ANNIVERSAIRE").length;
+  const enviesCount = lists.filter(w => getOccasionType(w) === "ENVIES").length;
   return `
     <div class="chip-row">
       <button type="button" class="chip ${activeFilter === "ALL" ? "active-all" : ""}" data-${onSelectPrefix}="ALL">
-        ✨ Toutes (${allCount})
+        🌟 Toutes (${allCount})
       </button>
       <button type="button" class="chip ${activeFilter === "NOEL" ? "active-noel" : ""}" data-${onSelectPrefix}="NOEL">
         🎄 Noël (${noelCount})
@@ -2230,19 +2245,22 @@ function renderFilterChips(activeFilter, lists, onSelectPrefix) {
       <button type="button" class="chip ${activeFilter === "ANNIVERSAIRE" ? "active-anniversaire" : ""}" data-${onSelectPrefix}="ANNIVERSAIRE">
         🎂 Anniversaires (${bdayCount})
       </button>
+      <button type="button" class="chip ${activeFilter === "ENVIES" ? "active-all" : ""}" data-${onSelectPrefix}="ENVIES">
+        ✨ Mes envies (${enviesCount})
+      </button>
     </div>
   `;
 }
 
 function renderWishlistCard(wl, isMine) {
   const type = getOccasionType(wl);
-  const typeClass = type === "ANNIVERSAIRE" ? "anniversaire" : "noel";
+  const typeClass = type === "ANNIVERSAIRE" ? "anniversaire" : (type === "ENVIES" ? "envies" : "noel");
   const cardClass = type === "ANNIVERSAIRE" ? "card-anniversaire" : "card-noel";
   const count = (wl.itemIds || []).length;
   return `
     <div class="card ${cardClass} stack" style="gap:10px;cursor:pointer;" data-open-${isMine ? "my" : "shared"}="${escapeHtml(wl.id)}">
       <div class="row-wrap" style="justify-content:space-between;">
-        <span class="occasion-badge ${typeClass}">${type === "ANNIVERSAIRE" ? "🎂" : "❄️"} ${escapeHtml(getOccasionLabel(wl))}</span>
+        <span class="occasion-badge ${typeClass}">${getOccasionIcon(type)} ${escapeHtml(getOccasionLabel(wl))}</span>
         <span class="tag">${count} cadeau(x)</span>
       </div>
       <div>
