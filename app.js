@@ -159,13 +159,25 @@ function getOccasionLabel(wl) {
   return `Anniversaire ${wl.year || 2026}`;
 }
 
+const COVER_IMAGE_MAP = {
+  cadeaux: "./covers/img_hero_christmas.jpg",
+  sapin: "./covers/img_cover_pine_cabin.jpg",
+  etoiles: "./covers/img_cover_golden_stars.jpg",
+  carnet: "./covers/img_empty_wishlist.jpg"
+};
+
 function getCoverStyle(wl) {
   const imgUrl = safeHttpUrl(wl?.coverImageUrl);
   if (imgUrl) {
-    return `background-image: url('${escapeHtml(imgUrl)}');`;
+    return `background-image: url('${escapeHtml(imgUrl)}'); background-size: cover; background-position: center;`;
   }
-  const preset = COVER_PRESETS.find(p => p.key === wl?.coverImageKey) ||
+  const presetKey = wl?.coverImageKey || (getOccasionType(wl) === "ANNIVERSAIRE" ? "anniversaire" : "cadeaux");
+  const preset = COVER_PRESETS.find(p => p.key === presetKey) ||
     (getOccasionType(wl) === "ANNIVERSAIRE" ? COVER_PRESETS[1] : COVER_PRESETS[0]);
+  const localImg = COVER_IMAGE_MAP[presetKey];
+  if (localImg) {
+    return `background-image: url('${localImg}'), ${preset.gradient}; background-size: cover; background-position: center;`;
+  }
   return `background: ${preset.gradient};`;
 }
 
@@ -218,6 +230,7 @@ function exportWishlistToPDF(wl, items, onlyAvailable, isOwnList = false) {
     const metaPills = [];
     if (item.size) metaPills.push(`<span class="pill">Taille : ${escapeHtml(item.size)}</span>`);
     if (item.color) metaPills.push(`<span class="pill">Couleur : ${escapeHtml(item.color)}</span>`);
+    if (item.storeName) metaPills.push(`<span class="pill">📍 ${escapeHtml(item.storeName)}</span>`);
 
     return `
       <div class="gift-card">
@@ -238,6 +251,7 @@ function exportWishlistToPDF(wl, items, onlyAvailable, isOwnList = false) {
             <span class="pill stars" title="${escapeHtml(prio.label)}">${starsStr}</span>
             ${isOwnList ? "" : `<span class="pill status ${isReserved ? "reserved" : "available"}">${statusText}</span>`}
             ${metaPills.join("")}
+            ${safeHttpUrl(item.storeLocationUrl) ? `<a class="link-btn" href="${escapeHtml(safeHttpUrl(item.storeLocationUrl))}" target="_blank" rel="noopener noreferrer">Localisation ↗</a>` : ""}
             ${url ? `<a class="link-btn" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Voir le produit ↗</a>` : ""}
           </div>
         </div>
@@ -1174,6 +1188,8 @@ async function saveGiftAction(wl, existingItem, fields) {
     if (fields.imageUrl) payload.imageUrl = fields.imageUrl.slice(0, 1000);
     if (fields.size) payload.size = fields.size.slice(0, 40);
     if (fields.color) payload.color = fields.color.slice(0, 40);
+    if (fields.storeName) payload.storeName = fields.storeName.slice(0, 80);
+    if (fields.storeLocationUrl) payload.storeLocationUrl = fields.storeLocationUrl.slice(0, 1000);
 
     const batch = writeBatch(state.db);
     batch.set(itemRef, payload);
@@ -1193,6 +1209,8 @@ async function saveGiftAction(wl, existingItem, fields) {
       imageUrl: fields.imageUrl ? fields.imageUrl.slice(0, 1000) : deleteField(),
       size: fields.size ? fields.size.slice(0, 40) : deleteField(),
       color: fields.color ? fields.color.slice(0, 40) : deleteField(),
+      storeName: fields.storeName ? fields.storeName.slice(0, 80) : deleteField(),
+      storeLocationUrl: fields.storeLocationUrl ? fields.storeLocationUrl.slice(0, 1000) : deleteField(),
       updatedAt: serverTimestamp()
     });
     showToast("Cadeau mis à jour.");
@@ -1572,6 +1590,16 @@ function openGiftFormModal(wl, existingItem = null, prefill = null) {
         <input id="gfColor" class="input" maxlength="40" value="${escapeHtml(source.color || "")}" placeholder="Noir, Vert..." />
       </div>
     </div>
+    <div class="row-wrap">
+      <div class="field" style="flex:1;">
+        <label for="gfStoreName">Magasin (optionnel)</label>
+        <input id="gfStoreName" class="input" maxlength="80" value="${escapeHtml(source.storeName || "")}" placeholder="Ex: Fnac, Sephora, Cultura..." />
+      </div>
+      <div class="field" style="flex:1;">
+        <label for="gfStoreLocationUrl">Lien magasin / Maps (optionnel)</label>
+        <input id="gfStoreLocationUrl" class="input" type="url" value="${escapeHtml(source.storeLocationUrl || "")}" placeholder="https://maps.google.com/..." />
+      </div>
+    </div>
     <div class="field">
       <label for="gfDesc">Précisions (optionnel)</label>
       <textarea id="gfDesc" class="textarea" maxlength="500" placeholder="Édition, modèle exact...">${escapeHtml(source.description || "")}</textarea>
@@ -1596,6 +1624,8 @@ function openGiftFormModal(wl, existingItem = null, prefill = null) {
             imageUrl: safeHttpUrl(el.querySelector("#gfImage").value),
             size: el.querySelector("#gfSize").value.trim(),
             color: el.querySelector("#gfColor").value.trim(),
+            storeName: el.querySelector("#gfStoreName").value.trim(),
+            storeLocationUrl: safeHttpUrl(el.querySelector("#gfStoreLocationUrl").value),
             description: el.querySelector("#gfDesc").value.trim()
           });
           if (!existingItem && targetWl.id !== state.selectedMyWishlistId) {
@@ -1887,6 +1917,8 @@ function renderGiftCard(item, { isMine, wl, reservation }) {
           <span class="tag tag-stars">${escapeHtml(prio.label)}</span>
           ${item.size ? `<span class="tag">Taille : ${escapeHtml(item.size)}</span>` : ""}
           ${item.color ? `<span class="tag">Couleur : ${escapeHtml(item.color)}</span>` : ""}
+          ${item.storeName ? `<span class="tag">📍 ${escapeHtml(item.storeName)}</span>` : ""}
+          ${safeHttpUrl(item.storeLocationUrl) ? `<a class="tag" href="${escapeHtml(safeHttpUrl(item.storeLocationUrl))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:var(--primary);">Maps ↗</a>` : ""}
           ${url ? `<a class="tag" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:var(--primary);">Voir le site ↗</a>` : ""}
         </div>
         ${resBlock}
