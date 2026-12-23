@@ -198,6 +198,82 @@ function computeCleanupUnlockTriple(type, year, eventMonth, eventDay) {
   return { y: year + 1, m: 1, d: 4 };
 }
 
+const RELEASE_DATE_ADMIN_EMAIL = "gokupsg@gmail.com";
+
+function isReleaseDateAdmin() {
+  return Boolean(
+    state.user &&
+    state.user.emailVerified &&
+    state.user.email?.trim().toLowerCase() === RELEASE_DATE_ADMIN_EMAIL
+  );
+}
+
+function resolveCleanupUnlockTriple(wl) {
+  const cy = Number(wl?.cleanupUnlockYear);
+  const cm = Number(wl?.cleanupUnlockMonth);
+  const cd = Number(wl?.cleanupUnlockDay);
+  if (cy && cm >= 1 && cm <= 12 && cd >= 1 && cd <= 31) {
+    return { y: cy, m: cm, d: cd };
+  }
+  return computeCleanupUnlockTriple(getOccasionType(wl), Number(wl?.year) || 2026, Number(wl?.eventMonth), Number(wl?.eventDay));
+}
+
+function isPostEventCleanupUnlocked(wl) {
+  const { y, m, d } = resolveCleanupUnlockTriple(wl);
+  const unlockMs = Date.UTC(y, m - 1, d, 0, 0, 0);
+  return Date.now() >= unlockMs;
+}
+
+function formatCleanupUnlockDateFr(wl) {
+  const { y, m, d } = resolveCleanupUnlockTriple(wl);
+  const dateObj = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  return dateObj.toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+function openReleaseDateAdminModal(wl) {
+  const { y, m, d } = resolveCleanupUnlockTriple(wl);
+  const isoValue = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  openModal("Date de libération de la liste", `
+    <div class="stack" style="gap:10px;">
+      <p style="margin:0;color:var(--text-muted);font-size:0.9rem;">
+        Modifiez la date à partir de laquelle le ménage post-événement est débloqué pour <strong>${escapeHtml(wl.title)}</strong>.
+      </p>
+      <div class="field">
+        <label for="rdDateInput">Date de libération</label>
+        <input id="rdDateInput" class="input" type="date" value="${isoValue}" />
+      </div>
+    </div>
+  `, [
+    { label: "Annuler", className: "btn-outline", onClick: closeModal },
+    {
+      label: "Enregistrer",
+      className: "btn-primary",
+      onClick: async (el, btn) => {
+        const val = el.querySelector("#rdDateInput").value;
+        if (!val) {
+          showToast("Sélectionnez une date valide.");
+          return;
+        }
+        const [ny, nm, nd] = val.split("-").map(Number);
+        btn.disabled = true;
+        try {
+          await updateDoc(doc(state.db, "wishlists", wl.id), {
+            cleanupUnlockYear: ny,
+            cleanupUnlockMonth: nm,
+            cleanupUnlockDay: nd,
+            updatedAt: serverTimestamp()
+          });
+          showToast(`Date de libération mise à jour : ${nd}/${nm}/${ny}`);
+          closeModal();
+        } catch (err) {
+          showToast(err?.message || "Erreur lors de la mise à jour.");
+          btn.disabled = false;
+        }
+      }
+    }
+  ]);
+}
+
 function exportWishlistToPDF(wl, items, onlyAvailable, isOwnList = false) {
   const win = window.open("", "_blank");
   if (!win) {
@@ -1865,6 +1941,9 @@ function renderWishlistCard(wl, isMine) {
         <div style="font-size:0.86rem;color:var(--text-muted);margin-top:2px;">
           ${isMine ? `Code : <strong>${escapeHtml(wl.shareCode)}</strong> • ${(wl.memberUids || []).length} proche(s)` : `Liste de <strong>${escapeHtml(wl.ownerName)}</strong>`}
         </div>
+        <div style="font-size:0.8rem;color:var(--text-muted);margin-top:6px;">
+          ${isPostEventCleanupUnlocked(wl) ? "🔓" : "🔒"} Libération : <strong>${escapeHtml(formatCleanupUnlockDateFr(wl))}</strong>
+        </div>
       </div>
     </div>
   `;
@@ -2060,8 +2139,9 @@ function renderMyListTab(container) {
           <h1 style="margin:8px 0 0;font-size:1.5rem;font-weight:800;color:#fff;text-shadow:0 2px 6px rgba(0,0,0,0.35);">${escapeHtml(activeWl.title)}</h1>
         </div>
       </div>
-      <div style="color:var(--text-muted);font-size:0.9rem;">
-        ${state.myItems.length} cadeau(x)${totalBudget > 0 ? ` • ${escapeHtml(formatPrice(totalBudget))}` : ""} • Code : <strong>${escapeHtml(activeWl.shareCode)}</strong> • ${(activeWl.memberUids || []).length} proche(s)
+      <div style="color:var(--text-muted);font-size:0.9rem;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <span>${state.myItems.length} cadeau(x)${totalBudget > 0 ? ` • ${escapeHtml(formatPrice(totalBudget))}` : ""} • Code : <strong>${escapeHtml(activeWl.shareCode)}</strong> • ${(activeWl.memberUids || []).length} proche(s)</span>
+        <span class="tag">${isPostEventCleanupUnlocked(activeWl) ? "🔓" : "🔒"} Libération : ${escapeHtml(formatCleanupUnlockDateFr(activeWl))}</span>
       </div>
       <div class="row-wrap">
         <button id="myAddGiftBtn" class="btn btn-primary" type="button">+ Ajouter un cadeau</button>
@@ -2069,6 +2149,7 @@ function renderMyListTab(container) {
         <button id="myRenameListBtn" class="btn btn-outline" type="button">✏️ Renommer</button>
         <button id="myShareBtn" class="btn btn-outline" type="button">👥 Inviter (${escapeHtml(activeWl.shareCode)})</button>
         <button id="myExportPdfBtn" class="btn btn-outline" type="button">📄 Export PDF</button>
+        ${isReleaseDateAdmin() ? `<button id="myReleaseDateBtn" class="btn btn-outline" type="button">🗓️ Date de libération</button>` : ""}
         <button id="myDeleteListBtn" class="btn btn-danger" type="button">Supprimer la liste</button>
       </div>
     </div>
@@ -2088,6 +2169,8 @@ function renderMyListTab(container) {
   container.querySelector("#myExportPdfBtn").addEventListener("click", () => {
     openExportPdfSelectionModal(activeWl, state.myItems, false, true);
   });
+  const myRdBtn = container.querySelector("#myReleaseDateBtn");
+  if (myRdBtn) myRdBtn.addEventListener("click", () => openReleaseDateAdminModal(activeWl));
   container.querySelector("#myDeleteListBtn").addEventListener("click", async () => {
     if (confirm(`Supprimer définitivement la liste « ${activeWl.title} » ?`)) {
       await deleteWishlistAction(activeWl);
@@ -2140,8 +2223,9 @@ function renderSharedTab(container) {
         </div>
         <div class="secret-banner">🤫 Les réservations sont secrètes : ${escapeHtml(selected.ownerName)} ne les voit jamais.</div>
         <div class="row-wrap" style="justify-content:space-between;align-items:center;">
-          <div style="font-size:0.9rem;color:var(--text-muted);">
-            ${displayedItems.length} / ${state.sharedItems.length} article(s) affiché(s) • <strong>${availableCount}</strong> disponible(s)
+          <div style="font-size:0.9rem;color:var(--text-muted);display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+            <span>${displayedItems.length} / ${state.sharedItems.length} article(s) affiché(s) • <strong>${availableCount}</strong> disponible(s)</span>
+            <span class="tag">${isPostEventCleanupUnlocked(selected) ? "🔓" : "🔒"} Libération : ${escapeHtml(formatCleanupUnlockDateFr(selected))}</span>
           </div>
           <div class="row-wrap">
             <button id="toggleAvailableBtn" class="btn ${state.sharedAvailableOnly ? "btn-primary" : "btn-tonal"}" type="button">
@@ -2150,6 +2234,7 @@ function renderSharedTab(container) {
             <button id="exportSharedPdfBtn" class="btn btn-outline" type="button">
               📄 Export PDF${state.sharedAvailableOnly ? " (dispo)" : ""}
             </button>
+            ${isReleaseDateAdmin() ? `<button id="sharedReleaseDateBtn" class="btn btn-outline" type="button">🗓️ Date de libération</button>` : ""}
           </div>
         </div>
       </div>
@@ -2173,6 +2258,8 @@ function renderSharedTab(container) {
     container.querySelector("#exportSharedPdfBtn").addEventListener("click", () => {
       openExportPdfSelectionModal(selected, displayedItems, state.sharedAvailableOnly);
     });
+    const sharedRdBtn = container.querySelector("#sharedReleaseDateBtn");
+    if (sharedRdBtn) sharedRdBtn.addEventListener("click", () => openReleaseDateAdminModal(selected));
     container.querySelectorAll("[data-reserve-item]").forEach(btn => {
       btn.addEventListener("click", () => {
         const item = state.sharedItems.find(x => x.id === btn.dataset.reserveItem);
