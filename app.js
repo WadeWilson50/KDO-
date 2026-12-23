@@ -341,7 +341,7 @@ function exportWishlistToPDF(wl, items, onlyAvailable, isOwnList = false) {
       <div class="gift-card">
         <div class="thumb-wrap">
           ${imgUrl
-            ? `<img class="thumb" src="${escapeHtml(imgUrl)}" alt="" />`
+            ? `<img class="thumb" src="${escapeHtml(imgUrl)}" alt="" referrerpolicy="no-referrer" />`
             : `<div class="thumb placeholder">${isBirthday ? "🎂" : "🎁"}</div>`}
         </div>
         <div class="card-body">
@@ -844,7 +844,7 @@ async function boot() {
     document.getElementById("userNameLabel").textContent = displayName;
     const av = document.getElementById("userAvatar");
     av.innerHTML = user.photoURL
-      ? `<img class="user-avatar" src="${escapeHtml(user.photoURL)}" alt="" />`
+      ? `<img class="user-avatar" src="${escapeHtml(user.photoURL)}" alt="" referrerpolicy="no-referrer" />`
       : escapeHtml(displayName.charAt(0).toUpperCase());
 
     await syncUserProfile(user);
@@ -2456,7 +2456,7 @@ function renderGiftCard(item, { isMine, wl, reservation }) {
   return `
     <div class="gift-card">
       ${img
-        ? `<img class="gift-thumb" src="${escapeHtml(img)}" alt="${escapeHtml(item.title)}" loading="lazy" />`
+        ? `<img class="gift-thumb" src="${escapeHtml(img)}" alt="${escapeHtml(item.title)}" loading="lazy" referrerpolicy="no-referrer" />`
         : `<div class="gift-thumb">🎁</div>`}
       <div class="gift-body">
         <h3 class="gift-title">${escapeHtml(item.title)}</h3>
