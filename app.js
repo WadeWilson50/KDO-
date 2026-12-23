@@ -95,6 +95,22 @@ function safeHttpUrl(url) {
   return "";
 }
 
+function stripMagentoCacheSegment(url) {
+  if (!url || typeof url !== "string") return "";
+  return url.replace(/(\/media\/catalog\/product)\/cache\/[a-f0-9]+\//i, "$1/");
+}
+
+function getGiftImageUrls(rawUrl) {
+  const safe = safeHttpUrl(rawUrl);
+  if (!safe) return { primary: "", fallback: "" };
+  const stripped = stripMagentoCacheSegment(safe);
+  if (stripped && stripped !== safe) {
+    return { primary: stripped, fallback: safe };
+  }
+  return { primary: safe, fallback: "" };
+}
+
+
 function extractUrlsFromText(rawText, maxUrls = 25) {
   if (!rawText) return [];
   const regex = /(?:https?:\/\/|www\.)[^\s<>"'`]+/gi;
@@ -325,7 +341,8 @@ function exportWishlistToPDF(wl, items, onlyAvailable, isOwnList = false) {
     const prio = PRIORITY_MAP[item.priority] || PRIORITY_MAP.STAR_3;
     const starsStr = "★".repeat(prio.stars) + "☆".repeat(Math.max(0, 5 - prio.stars));
     const url = safeHttpUrl(item.productUrl);
-    const imgUrl = safeHttpUrl(item.imageUrl);
+    const { primary: imgUrl, fallback: imgFallback } = getGiftImageUrls(item.imageUrl);
+    const imgOnError = imgFallback ? ` onerror="this.onerror=null;this.src='${escapeHtml(imgFallback)}';"` : "";
     const res = state.sharedReservations[item.id];
     const isReserved = Boolean(res);
     const statusText = isReserved
@@ -341,7 +358,7 @@ function exportWishlistToPDF(wl, items, onlyAvailable, isOwnList = false) {
       <div class="gift-card">
         <div class="thumb-wrap">
           ${imgUrl
-            ? `<img class="thumb" src="${escapeHtml(imgUrl)}" alt="" referrerpolicy="no-referrer" />`
+            ? `<img class="thumb" src="${escapeHtml(imgUrl)}" alt="" referrerpolicy="no-referrer"${imgOnError} />`
             : `<div class="thumb placeholder">${isBirthday ? "🎂" : "🎁"}</div>`}
         </div>
         <div class="card-body">
@@ -2420,7 +2437,8 @@ function renderWishlistCard(wl, isMine) {
 }
 
 function renderGiftCard(item, { isMine, wl, reservation }) {
-  const img = safeHttpUrl(item.imageUrl);
+  const { primary: img, fallback: imgFallback } = getGiftImageUrls(item.imageUrl);
+  const imgOnError = imgFallback ? ` onerror="this.onerror=null;this.src='${escapeHtml(imgFallback)}';"` : "";
   const url = safeHttpUrl(item.productUrl);
   const prio = PRIORITY_MAP[item.priority] || PRIORITY_MAP.STAR_3;
   const uid = state.user?.uid;
@@ -2456,7 +2474,7 @@ function renderGiftCard(item, { isMine, wl, reservation }) {
   return `
     <div class="gift-card">
       ${img
-        ? `<img class="gift-thumb" src="${escapeHtml(img)}" alt="${escapeHtml(item.title)}" loading="lazy" referrerpolicy="no-referrer" />`
+        ? `<img class="gift-thumb" src="${escapeHtml(img)}" alt="${escapeHtml(item.title)}" loading="lazy" referrerpolicy="no-referrer"${imgOnError} />`
         : `<div class="gift-thumb">🎁</div>`}
       <div class="gift-body">
         <h3 class="gift-title">${escapeHtml(item.title)}</h3>
