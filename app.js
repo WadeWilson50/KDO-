@@ -1333,6 +1333,149 @@ async function deleteGiftAction(wl, item) {
   showToast("Cadeau retiré.");
 }
 
+async function moveGiftsAction(sourceWl, targetWl, itemsToMove) {
+  if (!itemsToMove.length) throw new Error("Aucun cadeau sélectionné.");
+  if (!targetWl || targetWl.id === sourceWl.id) throw new Error("Choisissez une autre liste de destination.");
+  if ((targetWl.itemIds || []).length + itemsToMove.length > 100) {
+    throw new Error("La liste de destination dépasserait la limite de 100 cadeaux.");
+  }
+
+  const uid = state.user.uid;
+  const safeMembers = (targetWl.memberUids || []).filter(m => m !== uid).slice(0, 25);
+  const batch = writeBatch(state.db);
+  const newIds = [];
+  const oldIds = [];
+
+  for (const item of itemsToMove) {
+    const newItemRef = doc(collection(state.db, "wishlists", targetWl.id, "items"));
+    newIds.push(newItemRef.id);
+    oldIds.push(item.id);
+    const payload = {
+      wishlistId: targetWl.id,
+      ownerId: uid,
+      memberUids: safeMembers,
+      title: item.title || "Cadeau",
+      priority: item.priority || "STAR_3",
+      year: targetWl.year || 2026,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+    ["description","price","productUrl","imageUrl","size","color","storeName","storeLocationUrl"].forEach(k => {
+      if (item[k] !== undefined && item[k] !== null && item[k] !== "") payload[k] = item[k];
+    });
+    batch.set(newItemRef, payload);
+    batch.delete(doc(state.db, "wishlists", sourceWl.id, "items", item.id));
+  }
+
+  batch.update(doc(state.db, "wishlists", targetWl.id), {
+    itemIds: arrayUnion(...newIds),
+    updatedAt: serverTimestamp()
+  });
+  batch.update(doc(state.db, "wishlists", sourceWl.id), {
+    itemIds: arrayRemove(...oldIds),
+    updatedAt: serverTimestamp()
+  });
+
+  await batch.commit();
+  showToast(`${itemsToMove.length} cadeau(x) déplacé(s) vers « ${targetWl.title} » !`);
+}
+
+function openMoveGiftsModal(wl, items) {
+  const otherLists = state.myWishlists.filter(w => w.id !== wl.id);
+  if (!otherLists.length) {
+    showToast("Créez d'abord une autre liste pour déplacer des cadeaux.");
+    return;
+  }
+  if (!items.length) {
+    showToast("Cette liste ne contient aucun cadeau à déplacer.");
+    return;
+  }
+
+  const listHtml = items.map(item => {
+    const priceLabel = (item.price !== undefined && item.price !== null) ? escapeHtml(formatPrice(item.price)) : "Sans prix";
+    const prio = PRIORITY_MAP[item.priority] || PRIORITY_MAP.STAR_3;
+    return `
+      <label style="display:flex;align-items:flex-start;gap:10px;padding:10px;border:1px solid var(--border, #334155);border-radius:10px;cursor:pointer;">
+        <input type="checkbox" class="move-item-checkbox" value="${escapeHtml(item.id)}" style="margin-top:3px;width:18px;height:18px;cursor:pointer;" />
+        <div style="flex:1;min-width:0;">
+          <div style="font-weight:700;">${escapeHtml(item.title || "Sans nom")}</div>
+          <div style="font-size:0.84rem;color:var(--text-muted);margin-top:2px;">
+            ${priceLabel} • ${escapeHtml(prio.label)}
+          </div>
+        </div>
+      </label>
+    `;
+  }).join("");
+
+  openModal("Déplacer des cadeaux", `
+    <div class="stack" style="gap:10px;">
+      <div class="field">
+        <label for="moveTargetSelect">Liste de destination *</label>
+        <select id="moveTargetSelect" class="select">
+          ${otherLists.map(ol => `
+            <option value="${escapeHtml(ol.id)}">
+              ${getOccasionIcon(getOccasionType(ol))} ${escapeHtml(ol.title)}
+            </option>
+          `).join("")}
+        </select>
+      </div>
+      <div class="row-wrap" style="justify-content:space-between;align-items:center;">
+        <div id="moveSelectionSummary" style="font-size:0.88rem;font-weight:600;">0 / ${items.length} sélectionné(s)</div>
+        <div class="row-wrap" style="gap:6px;">
+          <button id="moveSelectAllBtn" class="btn btn-outline" type="button" style="min-height:36px;padding:4px 10px;font-size:0.82rem;">Tout cocher</button>
+          <button id="moveDeselectAllBtn" class="btn btn-outline" type="button" style="min-height:36px;padding:4px 10px;font-size:0.82rem;">Tout décocher</button>
+        </div>
+      </div>
+      <div class="stack" style="gap:8px;max-height:46vh;overflow-y:auto;">
+        ${listHtml}
+      </div>
+    </div>
+  `, [
+    { label: "Annuler", className: "btn-outline", onClick: closeModal },
+    {
+      label: "➡️ Déplacer la sélection",
+      className: "btn-primary",
+      onClick: async (el, btn) => {
+        const checkedIds = new Set(
+          Array.from(el.querySelectorAll(".move-item-checkbox:checked")).map(cb => cb.value)
+        );
+        const selectedItems = items.filter(it => checkedIds.has(it.id));
+        if (!selectedItems.length) {
+          showToast("Cochez au moins un cadeau à déplacer.");
+          return;
+        }
+        const targetId = el.querySelector("#moveTargetSelect").value;
+        const targetWl = state.myWishlists.find(w => w.id === targetId);
+        btn.disabled = true;
+        try {
+          await moveGiftsAction(wl, targetWl, selectedItems);
+          closeModal();
+        } catch (err) {
+          showToast(err?.message || "Erreur lors du déplacement.");
+          btn.disabled = false;
+        }
+      }
+    }
+  ]);
+
+  const body = document.getElementById("modalBody");
+  const summaryEl = body.querySelector("#moveSelectionSummary");
+  const checkboxes = Array.from(body.querySelectorAll(".move-item-checkbox"));
+  const updateSummary = () => {
+    const count = checkboxes.filter(cb => cb.checked).length;
+    summaryEl.textContent = `${count} / ${checkboxes.length} sélectionné(s)`;
+  };
+  checkboxes.forEach(cb => cb.addEventListener("change", updateSummary));
+  body.querySelector("#moveSelectAllBtn").addEventListener("click", () => {
+    checkboxes.forEach(cb => { cb.checked = true; });
+    updateSummary();
+  });
+  body.querySelector("#moveDeselectAllBtn").addEventListener("click", () => {
+    checkboxes.forEach(cb => { cb.checked = false; });
+    updateSummary();
+  });
+}
+
 async function deleteWishlistAction(wl) {
   const batch = writeBatch(state.db);
   (wl.itemIds || []).forEach(itemId => {
@@ -2473,6 +2616,7 @@ function renderMyListTab(container) {
       <div class="row-wrap">
         <button id="myAddGiftBtn" class="btn btn-primary" type="button">+ Ajouter un cadeau</button>
         <button id="myBulkImportBtn" class="btn btn-tonal" type="button">🔗 Importer des liens</button>
+        <button id="myMoveGiftsBtn" class="btn btn-tonal" type="button">➡️ Déplacer</button>
         <button id="myRenameListBtn" class="btn btn-outline" type="button">⚙️ Paramètres</button>
         <button id="myShareBtn" class="btn btn-outline" type="button">👥 Inviter (${escapeHtml(activeWl.shareCode)})</button>
         <button id="myExportPdfBtn" class="btn btn-outline" type="button">📄 Export PDF</button>
@@ -2503,6 +2647,7 @@ function renderMyListTab(container) {
   container.querySelector("#myNewListBtn").addEventListener("click", openCreateWishlistModal);
   container.querySelector("#myAddGiftBtn").addEventListener("click", () => openGiftFormModal(activeWl, null));
   container.querySelector("#myBulkImportBtn").addEventListener("click", () => openBulkImportModal(activeWl));
+  container.querySelector("#myMoveGiftsBtn").addEventListener("click", () => openMoveGiftsModal(activeWl, state.myItems));
   container.querySelector("#myRenameListBtn").addEventListener("click", () => openEditWishlistModal(activeWl));
   container.querySelector("#myCleanupBtn").addEventListener("click", () => openPostEventCleanupModal(activeWl));
   const mySortEl = container.querySelector("#mySortSelect");
