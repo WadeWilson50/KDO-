@@ -95,6 +95,59 @@ function safeHttpUrl(url) {
   return "";
 }
 
+function safeCoverUrl(url) {
+  if (!url || typeof url !== "string") return "";
+  const trimmed = url.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed) && trimmed.length <= 200000) {
+    return trimmed;
+  }
+  return "";
+}
+
+function compressImageToDataUrl(file, maxDim = 800, maxChars = 200000) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Impossible de lire le fichier image."));
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Format d'image non reconnu."));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, width, height);
+
+        let quality = 0.82;
+        let dataUrl = canvas.toDataURL("image/jpeg", quality);
+        while (dataUrl.length > maxChars && quality > 0.35) {
+          quality -= 0.1;
+          dataUrl = canvas.toDataURL("image/jpeg", quality);
+        }
+        if (dataUrl.length > maxChars) {
+          reject(new Error("L'image est trop lourde même après compression (max ~150 Ko)."));
+        } else {
+          resolve(dataUrl);
+        }
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+
 function stripMagentoCacheSegment(url) {
   if (!url || typeof url !== "string") return "";
   return url.replace(/(\/media\/catalog\/product)\/cache\/[a-f0-9]+\//i, "$1/");
@@ -212,7 +265,7 @@ const COVER_IMAGE_MAP = {
 };
 
 function getCoverStyle(wl) {
-  const imgUrl = safeHttpUrl(wl?.coverImageUrl);
+  const imgUrl = safeCoverUrl(wl?.coverImageUrl);
   if (imgUrl) {
     return `background-image: url('${escapeHtml(imgUrl)}'); background-size: cover; background-position: center;`;
   }
@@ -1110,7 +1163,10 @@ async function createWishlistAction({ title, year, listType, eventMonth, eventDa
     wlPayload.eventMonth = eventMonth;
     wlPayload.eventDay = eventDay;
   }
-  if (coverUrl) wlPayload.coverImageUrl = coverUrl.slice(0, 1000);
+  if (coverUrl) {
+    wlPayload.coverImageUrl = coverUrl.slice(0, 200000);
+    wlPayload.coverImageKey = "custom";
+  }
 
   const invPayload = {
     wishlistId: wlRef.id,
@@ -1506,7 +1562,7 @@ async function deleteWishlistAction(wl) {
   showToast("Liste supprimée.");
 }
 
-async function editWishlistAction(wl, { title, year, listType, eventMonth, eventDay, coverKey }) {
+async function editWishlistAction(wl, { title, year, listType, eventMonth, eventDay, coverKey, coverUrl }) {
   const cleanTitle = title.trim().slice(0, 100);
   if (!cleanTitle) throw new Error("Le nom de la liste ne peut pas être vide.");
   const unlock = computeCleanupUnlockTriple(listType, year, eventMonth, eventDay);
@@ -1514,7 +1570,8 @@ async function editWishlistAction(wl, { title, year, listType, eventMonth, event
     title: cleanTitle,
     year,
     listType,
-    coverImageKey: coverKey || (listType === "ANNIVERSAIRE" ? "anniversaire" : "cadeaux"),
+    coverImageKey: coverUrl ? "custom" : (coverKey || (listType === "ANNIVERSAIRE" ? "anniversaire" : "cadeaux")),
+    coverImageUrl: coverUrl ? coverUrl.slice(0, 200000) : deleteField(),
     updatedAt: serverTimestamp()
   };
   if (listType === "ANNIVERSAIRE" && eventMonth && eventDay) {
@@ -1676,6 +1733,7 @@ function openEditWishlistModal(wl) {
   let listType = getOccasionType(wl);
   let year = Number(wl.year) || 2026;
   let coverKey = wl.coverImageKey || (listType === "ANNIVERSAIRE" ? "anniversaire" : "cadeaux");
+  let coverUrl = safeCoverUrl(wl.coverImageUrl) || "";
 
   const bodyHtml = `
     <div class="field">
@@ -1708,9 +1766,17 @@ function openEditWishlistModal(wl) {
     </div>
     <div class="field">
       <label>Visuel de couverture</label>
+      <div class="row-wrap" style="align-items:center;margin-bottom:8px;">
+        <label class="btn btn-tonal" style="cursor:pointer;min-height:38px;padding:6px 12px;font-size:0.86rem;">
+          📷 Importer une photo
+          <input id="ewCoverFile" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" />
+        </label>
+        <button id="ewClearCoverBtn" type="button" class="btn btn-outline ${coverUrl ? "" : "hidden"}" style="min-height:38px;padding:6px 12px;font-size:0.86rem;">Retirer la photo</button>
+      </div>
+      <div id="ewCoverPreview" class="${coverUrl ? "" : "hidden"}" style="height:88px;border-radius:12px;margin-bottom:8px;background-size:cover;background-position:center;border:2px solid var(--primary);${coverUrl ? `background-image:url('${escapeHtml(coverUrl)}');` : ""}"></div>
       <div class="cover-grid" id="editCoverGrid">
         ${COVER_PRESETS.map(p => `
-          <button type="button" class="cover-option ${p.key === coverKey ? "selected" : ""}" data-cover="${p.key}" style="background:${p.gradient};">
+          <button type="button" class="cover-option ${!coverUrl && p.key === coverKey ? "selected" : ""}" data-cover="${p.key}" style="background:${p.gradient};">
             ${escapeHtml(p.label)}
           </button>
         `).join("")}
@@ -1735,7 +1801,8 @@ function openEditWishlistModal(wl) {
             listType,
             eventDay: isNaN(dayVal) ? null : dayVal,
             eventMonth: isNaN(monthVal) ? null : monthVal,
-            coverKey
+            coverKey,
+            coverUrl
           });
           closeModal();
         } catch (err) {
@@ -1763,9 +1830,38 @@ function openEditWishlistModal(wl) {
       chip.className = "chip active-all";
     });
   });
+  const ewPreview = body.querySelector("#ewCoverPreview");
+  const ewClearBtn = body.querySelector("#ewClearCoverBtn");
+  body.querySelector("#ewCoverFile").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      coverUrl = dataUrl;
+      coverKey = "custom";
+      ewPreview.style.backgroundImage = `url('${dataUrl}')`;
+      ewPreview.classList.remove("hidden");
+      ewClearBtn.classList.remove("hidden");
+      body.querySelectorAll(".cover-option").forEach(o => o.classList.remove("selected"));
+      showToast("Photo compressée prête à être enregistrée !");
+    } catch (err) {
+      showToast(err?.message || "Erreur lors de l'import de l'image.");
+    }
+    e.target.value = "";
+  });
+  ewClearBtn.addEventListener("click", () => {
+    coverUrl = "";
+    coverKey = listType === "ANNIVERSAIRE" ? "anniversaire" : "cadeaux";
+    ewPreview.classList.add("hidden");
+    ewClearBtn.classList.add("hidden");
+    body.querySelectorAll(".cover-option").forEach(o => o.classList.toggle("selected", o.dataset.cover === coverKey));
+  });
   body.querySelectorAll(".cover-option").forEach(opt => {
     opt.addEventListener("click", () => {
+      coverUrl = "";
       coverKey = opt.dataset.cover;
+      ewPreview.classList.add("hidden");
+      ewClearBtn.classList.add("hidden");
       body.querySelectorAll(".cover-option").forEach(o => o.classList.toggle("selected", o.dataset.cover === coverKey));
     });
   });
@@ -1990,9 +2086,38 @@ function openCreateWishlistModal() {
     });
   });
 
+  const ewPreview = body.querySelector("#ewCoverPreview");
+  const ewClearBtn = body.querySelector("#ewClearCoverBtn");
+  body.querySelector("#ewCoverFile").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      coverUrl = dataUrl;
+      coverKey = "custom";
+      ewPreview.style.backgroundImage = `url('${dataUrl}')`;
+      ewPreview.classList.remove("hidden");
+      ewClearBtn.classList.remove("hidden");
+      body.querySelectorAll(".cover-option").forEach(o => o.classList.remove("selected"));
+      showToast("Photo compressée prête à être enregistrée !");
+    } catch (err) {
+      showToast(err?.message || "Erreur lors de l'import de l'image.");
+    }
+    e.target.value = "";
+  });
+  ewClearBtn.addEventListener("click", () => {
+    coverUrl = "";
+    coverKey = listType === "ANNIVERSAIRE" ? "anniversaire" : "cadeaux";
+    ewPreview.classList.add("hidden");
+    ewClearBtn.classList.add("hidden");
+    body.querySelectorAll(".cover-option").forEach(o => o.classList.toggle("selected", o.dataset.cover === coverKey));
+  });
   body.querySelectorAll(".cover-option").forEach(opt => {
     opt.addEventListener("click", () => {
+      coverUrl = "";
       coverKey = opt.dataset.cover;
+      ewPreview.classList.add("hidden");
+      ewClearBtn.classList.add("hidden");
       body.querySelectorAll(".cover-option").forEach(o => o.classList.toggle("selected", o.dataset.cover === coverKey));
     });
   });
