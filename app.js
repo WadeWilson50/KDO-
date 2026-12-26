@@ -1999,6 +1999,14 @@ function openCreateWishlistModal() {
     </div>
     <div class="field">
       <label>Visuel de couverture</label>
+      <div class="row-wrap" style="align-items:center;margin-bottom:8px;">
+        <label class="btn btn-tonal" style="cursor:pointer;min-height:38px;padding:6px 12px;font-size:0.86rem;">
+          📷 Importer une photo
+          <input id="cwCoverFile" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" />
+        </label>
+        <button id="cwClearCoverBtn" type="button" class="btn btn-outline hidden" style="min-height:38px;padding:6px 12px;font-size:0.86rem;">Retirer la photo</button>
+      </div>
+      <div id="cwCoverPreview" class="hidden" style="height:88px;border-radius:12px;margin-bottom:8px;background-size:cover;background-position:center;border:2px solid var(--primary);"></div>
       <div class="cover-grid" id="createCoverGrid">
         ${COVER_PRESETS.map((p, idx) => `
           <button type="button" class="cover-option ${idx === 0 ? "selected" : ""}" data-cover="${p.key}" style="background:${p.gradient};">
@@ -2017,6 +2025,7 @@ function openCreateWishlistModal() {
   let listType = "NOEL";
   let year = 2026;
   let coverKey = "cadeaux";
+  let coverUrl = "";
 
   openModal("Nouvelle liste", bodyHtml, [
     { label: "Annuler", className: "btn-outline", onClick: closeModal },
@@ -2041,7 +2050,7 @@ function openCreateWishlistModal() {
             eventDay: isNaN(dayVal) ? null : dayVal,
             eventMonth: isNaN(monthVal) ? null : monthVal,
             coverKey,
-            coverUrl: null,
+            coverUrl: coverUrl || null,
             rawLinksText
           });
           closeModal();
@@ -2067,7 +2076,7 @@ function openCreateWishlistModal() {
       if (titleInput.value === oldDefault || !titleInput.value.trim()) {
         titleInput.value = listType === "NOEL" ? `Noël ${year}` : `Anniversaire ${year}`;
       }
-      if (coverKey === "cadeaux" || coverKey === "anniversaire") {
+      if (!coverUrl && (coverKey === "cadeaux" || coverKey === "anniversaire")) {
         coverKey = listType === "NOEL" ? "cadeaux" : "anniversaire";
         body.querySelectorAll(".cover-option").forEach(o => o.classList.toggle("selected", o.dataset.cover === coverKey));
       }
@@ -2086,38 +2095,38 @@ function openCreateWishlistModal() {
     });
   });
 
-  const ewPreview = body.querySelector("#ewCoverPreview");
-  const ewClearBtn = body.querySelector("#ewClearCoverBtn");
-  body.querySelector("#ewCoverFile").addEventListener("change", async (e) => {
+  const cwPreview = body.querySelector("#cwCoverPreview");
+  const cwClearBtn = body.querySelector("#cwClearCoverBtn");
+  body.querySelector("#cwCoverFile").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
       const dataUrl = await compressImageToDataUrl(file);
       coverUrl = dataUrl;
       coverKey = "custom";
-      ewPreview.style.backgroundImage = `url('${dataUrl}')`;
-      ewPreview.classList.remove("hidden");
-      ewClearBtn.classList.remove("hidden");
+      cwPreview.style.backgroundImage = `url('${dataUrl}')`;
+      cwPreview.classList.remove("hidden");
+      cwClearBtn.classList.remove("hidden");
       body.querySelectorAll(".cover-option").forEach(o => o.classList.remove("selected"));
-      showToast("Photo compressée prête à être enregistrée !");
+      showToast("Photo compressée prête pour la création !");
     } catch (err) {
       showToast(err?.message || "Erreur lors de l'import de l'image.");
     }
     e.target.value = "";
   });
-  ewClearBtn.addEventListener("click", () => {
+  cwClearBtn.addEventListener("click", () => {
     coverUrl = "";
     coverKey = listType === "ANNIVERSAIRE" ? "anniversaire" : "cadeaux";
-    ewPreview.classList.add("hidden");
-    ewClearBtn.classList.add("hidden");
+    cwPreview.classList.add("hidden");
+    cwClearBtn.classList.add("hidden");
     body.querySelectorAll(".cover-option").forEach(o => o.classList.toggle("selected", o.dataset.cover === coverKey));
   });
   body.querySelectorAll(".cover-option").forEach(opt => {
     opt.addEventListener("click", () => {
       coverUrl = "";
       coverKey = opt.dataset.cover;
-      ewPreview.classList.add("hidden");
-      ewClearBtn.classList.add("hidden");
+      cwPreview.classList.add("hidden");
+      cwClearBtn.classList.add("hidden");
       body.querySelectorAll(".cover-option").forEach(o => o.classList.toggle("selected", o.dataset.cover === coverKey));
     });
   });
