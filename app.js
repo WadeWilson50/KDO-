@@ -2552,12 +2552,13 @@ function renderWishlistCard(wl, isMine) {
   const cardClass = type === "ANNIVERSAIRE" ? "card-anniversaire" : "card-noel";
   const count = (wl.itemIds || []).length;
   return `
-    <div class="card ${cardClass} stack" style="gap:10px;cursor:pointer;" data-open-${isMine ? "my" : "shared"}="${escapeHtml(wl.id)}">
-      <div class="row-wrap" style="justify-content:space-between;">
-        <span class="occasion-badge ${typeClass}">${getOccasionIcon(type)} ${escapeHtml(getOccasionLabel(wl))}</span>
-        <span class="tag">${count} cadeau(x)</span>
+    <div class="card ${cardClass}" style="padding:0;overflow:hidden;cursor:pointer;display:flex;flex-direction:column;" data-open-${isMine ? "my" : "shared"}="${escapeHtml(wl.id)}">
+      <div style="${getCoverStyle(wl)};position:relative;height:96px;display:flex;align-items:flex-start;justify-content:space-between;padding:10px 12px;">
+        <div style="position:absolute;inset:0;background:linear-gradient(180deg, rgba(15,23,42,0.28) 0%, rgba(15,23,42,0.68) 100%);pointer-events:none;"></div>
+        <span class="occasion-badge ${typeClass}" style="position:relative;z-index:1;box-shadow:0 2px 6px rgba(0,0,0,0.25);">${getOccasionIcon(type)} ${escapeHtml(getOccasionLabel(wl))}</span>
+        <span class="tag" style="position:relative;z-index:1;background:rgba(15,23,42,0.65);color:#fff;border-color:rgba(255,255,255,0.2);">${count} cadeau(x)</span>
       </div>
-      <div>
+      <div style="padding:12px 16px 14px;">
         <div style="font-size:1.1rem;font-weight:800;">${escapeHtml(wl.title)}</div>
         <div style="font-size:0.86rem;color:var(--text-muted);margin-top:2px;">
           ${isMine ? `Code : <strong>${escapeHtml(wl.shareCode)}</strong> • ${(wl.memberUids || []).length} proche(s)` : `Liste de <strong>${escapeHtml(wl.ownerName)}</strong>`}
